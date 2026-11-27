@@ -1,0 +1,48 @@
+/* Antigravity On-Screen Copilot - Stylesheet Reference */
+/* Note: These styles are also encapsulated within content.js Shadow Root for complete isolation */
+
+:host {
+  all: initial;
+}
+
+.copilot-fab {
+  position: fixed;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  background: linear-gradient(135deg, #4f46e5, #7c3aed);
+  color: white;
+  padding: 10px 14px 10px 10px;
+  border-radius: 24px 0 0 24px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: -3px 4px 18px rgba(79, 70, 229, 0.45);
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  z-index: 2147483645;
+  user-select: none;
+}
+
+.copilot-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 440px;
+  max-width: 95vw;
+  background: #0f172a;
+  color: #f1f5f9;
+  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.55);
+  border-left: 1px solid #1e293b;
+  display: flex;
+  flex-direction: column;
+  z-index: 2147483647;
+  transform: translateX(100%);
+  transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  overflow: hidden;
+}
+
+.copilot-drawer.open {
+  transform: translateX(0);
+}
