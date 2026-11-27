@@ -17,6 +17,8 @@ An on-screen AI assistant extension for Google Chrome inspired by the Claude ext
 - **Rate-Limit Recovery (`429`) & High-Demand Bypass (`503`)**: Rotates sequentially across healthy Gemini model buckets on `429` without bursting RPM, honors server `Retry-After` delays with bounded auto-wait countdowns, condenses older webpage dumps & images to protect TPM quota, rotates across optional backup project API keys, and races top healthy models cleanly on `503`.
 - **Selection Tooltip ("Ask Antigravity")**: Highlight any text on any page to pop up an instant action tooltip.
 - **Real-Time Streaming Output & Copy**: Streams responses token-by-token via Gemini SSE, ignores internal thought tokens (`part.thought`), and provides per-code-block and full-answer copy buttons.
+- **Konsole/Terminal AutoType (for Paste-Blocked Websites)**: Every code block (`⌨️ AutoType`) and reply (`⌨️ Konsole AutoType`) includes a one-click button that generates a ready-to-paste Kali Linux Konsole/Bash/Zsh `xdotool type --clearmodifiers --delay 12 --file -` command (using safe base64 stdin decoding so newlines, quotes, and symbols never break) plus `autotype/autotype.sh` for websites that block `Ctrl+V` pasting.
+- **Dedicated System Folder Conversation & AutoType Storage**: Automatically exports every completed conversation (`conversations/<id>_<slug>.md` and `.json`) and the latest AutoType payloads (`autotype/latest-response.txt`, `autotype/latest-code.txt`, `autotype/autotype.sh`) into `~/Downloads/Antigravity-Copilot/` (customizable subfolder), with an optional `folder-setup.html` File System Access API picker (`📁 Pick Custom System Folder`) for syncing directly to any chosen Linux folder.
 - **Reliable `Alt + A` Shortcut**: Wired via both Chrome `commands` and an in-tab capture-phase listener with automatic re-injection into open tabs on reload and graceful `Refresh Tab` recovery.
 - **Latest Gemini Model Generation**: Full support for next-gen models:
   - **Gemini 4 Hydrogen** (`gemini-4-hydrogen`): Flagship daily driver with 1M unified context and fast agentic execution.
@@ -73,3 +75,21 @@ antigravity-chrome-copilot/
    - Press `Alt + A` or click the purple floating tab on the right edge of any webpage to open the copilot!
    - Highlight any text to see the instant action tooltip.
    - Click **Summarize this webpage** to get an instant breakdown.
+
+## ⌨️ Konsole AutoType & Dedicated Conversation Folder
+
+### Automatic Folder Layout (`~/Downloads/Antigravity-Copilot/`)
+Every completed conversation and AutoType snippet is automatically written under `~/Downloads/Antigravity-Copilot/` (customizable subfolder name in Settings) when **Auto-save Chats & AutoType** is enabled:
+- `conversations/<conversationId>_<page-slug>.md` — readable Markdown transcript of the conversation
+- `conversations/<conversationId>_<page-slug>.json` — structured JSON export (`conversationId`, `pageTitle`, `pageUrl`, `model`, `messages`)
+- `autotype/latest-response.txt` — plaintext of the latest AI reply
+- `autotype/latest-code.txt` — latest fenced code block (or explicit snippet from **⌨️ AutoType**)
+- `autotype/autotype.sh` — executable Kali/Linux `xdotool` helper (`bash ~/Downloads/Antigravity-Copilot/autotype/autotype.sh code` or `reply`)
+
+To also sync directly into any arbitrary Linux directory (e.g. `~/Notes/Antigravity`), click **📁 Folder** in the popup or **📁 Pick Custom System Folder** in the drawer Settings (`folder-setup.html`).
+
+### Typing into Paste-Blocked Websites (Linux / Kali Konsole + `xdotool`)
+1. Requires `xdotool` (`sudo apt install xdotool`).
+2. Click **⌨️ AutoType** on any code block or **⌨️ Konsole AutoType** on any AI reply.
+3. Antigravity copies a safe single-line base64 `xdotool type --clearmodifiers --delay 12 --file -` command with a 5-second countdown to your clipboard and updates `autotype/latest-code.txt` (or `latest-response.txt`).
+4. Paste the command into Konsole (`Ctrl+Shift+V`), press Enter, and focus the paste-blocked editor within 5 seconds.

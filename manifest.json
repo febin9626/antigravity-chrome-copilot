@@ -9,7 +9,8 @@
     "scripting",
     "contextMenus",
     "identity",
-    "identity.email"
+    "identity.email",
+    "downloads"
   ],
   "host_permissions": [
     "https://generativelanguage.googleapis.com/*",

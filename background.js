@@ -124,11 +124,18 @@ function markModelUnhealthy(keyId, modelName, status, detail = '', retryMs = nul
 const LEGACY_SYSTEM_INSTRUCTION =
   'You are Antigravity, an intelligent on-screen copilot. Keep responses insightful, well-structured, and concise. Format output using clean Markdown.';
 
-const DEFAULT_SYSTEM_INSTRUCTION =
+const PREV_DEFAULT_SYSTEM_INSTRUCTION =
   'You are Antigravity, an intelligent on-screen copilot. Keep responses insightful, well-structured, and concise. Format output using clean Markdown. ' +
   'When answering mathematics, engineering math, or physics numerical questions, always present solutions in Indian University exam/textbook style: ' +
   '(1) Structure cleanly with Given, To Find / To Prove, Formula, Step-by-Step Solution (using symbols like ∵, ∴, ⇒), and a final Answer or Hence Proved. ' +
   '(2) Never use computer programming notation (no * for multiplication, no sqrt(), raw ^, !=, or <=). Write genuine mathematical notation using clean math expressions ($...$ / $$...$$) and standard textbook symbols so equations, fractions, and matrices render visually.';
+
+const DEFAULT_SYSTEM_INSTRUCTION =
+  'You are Antigravity, an intelligent on-screen copilot. Keep responses insightful, well-structured, and concise. Format output using clean Markdown. ' +
+  'When answering mathematics, engineering math, or physics numerical questions, always present solutions in Indian University exam/textbook style: ' +
+  '(1) Structure cleanly with Given, To Find / To Prove, Formula, Step-by-Step Solution (using symbols like ∵, ∴, ⇒), and a final Answer or Hence Proved. ' +
+  '(2) Never use computer programming notation (no * for multiplication, no sqrt(), raw ^, !=, or <=). Write genuine mathematical notation using clean math expressions ($...$ / $$...$$) and standard textbook symbols so equations, fractions, and matrices render visually. ' +
+  '(3) When generating code or terminal/text snippets for websites that block copy/paste, also include a ready-to-run Linux Konsole/Terminal AutoType command (e.g. `for i in 5 4 3 2 1; do sleep 1; done; printf \'%s\' \'<BASE64>\' | base64 -d | xdotool type --clearmodifiers --delay 12 --file -` or using the saved `autotype/autotype.sh`) so the user can auto-type without pasting.';
 
 function sanitizeModel(model) {
   if (!model || OUTDATED_MODELS.includes(model)) {
@@ -141,7 +148,8 @@ function sanitizeModel(model) {
 }
 
 function sanitizeInstruction(instr) {
-  if (!instr || instr.trim() === LEGACY_SYSTEM_INSTRUCTION) {
+  const trimmed = instr ? instr.trim() : '';
+  if (!trimmed || trimmed === LEGACY_SYSTEM_INSTRUCTION || trimmed === PREV_DEFAULT_SYSTEM_INSTRUCTION) {
     return DEFAULT_SYSTEM_INSTRUCTION;
   }
   return instr;
@@ -1293,7 +1301,17 @@ function safePost(port, payload) {
 chrome.runtime.onInstalled.addListener(() => {
   // Initialize non-secret UI defaults only; API keys remain exclusively inside the sealed local vault
   chrome.storage.sync.get(
-    ['model', 'systemInstruction', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
+    [
+      'model',
+      'systemInstruction',
+      'showFab',
+      'showSelectionTooltip',
+      'autoFallback',
+      'autoReadPage',
+      'brainEnabled',
+      'autoSaveConversations',
+      'saveSubfolder'
+    ],
     (res) => {
       if (chrome.runtime.lastError || !res) return;
       const defaults = {
@@ -1303,7 +1321,9 @@ chrome.runtime.onInstalled.addListener(() => {
         showSelectionTooltip: res.showSelectionTooltip !== undefined ? res.showSelectionTooltip : true,
         autoFallback: res.autoFallback !== undefined ? res.autoFallback : true,
         autoReadPage: res.autoReadPage !== undefined ? res.autoReadPage : true,
-        brainEnabled: res.brainEnabled !== undefined ? res.brainEnabled : true
+        brainEnabled: res.brainEnabled !== undefined ? res.brainEnabled : true,
+        autoSaveConversations: res.autoSaveConversations !== undefined ? res.autoSaveConversations : true,
+        saveSubfolder: sanitizeSubfolderName(res.saveSubfolder)
       };
       chrome.storage.sync.set(defaults, () => {
         if (chrome.runtime.lastError) {
@@ -1351,7 +1371,345 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-// Handle Gmail Authentication lifecycle, encrypted Brain memory, screenshots, and 5-Protocol Vault operations
+// ============================================================================
+// SYSTEM FOLDER CONVERSATION ARCHIVE & KONSOLE AUTOTYPE GENERATOR
+// Writes encrypted/authenticated conversations & autotype scripts cleanly into
+// ~/Downloads/<Subfolder>/ and any linked File System Access custom directory.
+// ============================================================================
+
+const DEFAULT_SAVE_SUBFOLDER = 'Antigravity-Copilot';
+const CUSTOM_FOLDER_META_KEY = 'antigravityCustomFolderMeta';
+const FOLDER_IDB_NAME = 'antigravity_folder_vault_v1';
+const FOLDER_IDB_STORE = 'handles';
+const FOLDER_IDB_RECORD = 'custom_dir_handle';
+
+const antigravityDownloadIds = new Set();
+const writtenAutotypeScriptSubfolders = new Set();
+
+if (chrome.downloads?.onChanged?.addListener) {
+  chrome.downloads.onChanged.addListener((delta) => {
+    if (!delta || !antigravityDownloadIds.has(delta.id)) return;
+    if (delta.state?.current === 'complete' || delta.state?.current === 'interrupted') {
+      antigravityDownloadIds.delete(delta.id);
+      if (delta.state?.current === 'complete' && typeof chrome.downloads?.erase === 'function') {
+        try {
+          chrome.downloads.erase({ id: delta.id }, () => {});
+        } catch {}
+      }
+    }
+  });
+}
+
+function sanitizeSubfolderName(raw) {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/\.\./g, '')
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return cleaned || DEFAULT_SAVE_SUBFOLDER;
+}
+
+function sanitizeFileSlug(raw, fallback = 'chat') {
+  const cleaned = String(raw || '')
+    .toLowerCase()
+    .replace(/\.\./g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return cleaned || fallback;
+}
+
+function normalizeAutoTypeText(raw) {
+  return String(raw || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/[ \t]+\n/g, '\n');
+}
+
+function extractFencedCodeBlocks(markdownText) {
+  const blocks = [];
+  const re = /```(?:[A-Za-z0-9_+-]*)\n([\s\S]*?)```/g;
+  let m;
+  while ((m = re.exec(String(markdownText || ''))) !== null) {
+    const code = normalizeAutoTypeText(m[1]).trimEnd();
+    if (code) blocks.push(code);
+  }
+  return blocks;
+}
+
+function buildKonsoleAutoTypeCommand(rawText, delayMs = 12) {
+  const normalized = normalizeAutoTypeText(rawText).replace(/\n+$/, '');
+  const b64 = bytesToBase64(new TextEncoder().encode(normalized));
+  const safeDelay = Number.isFinite(Number(delayMs)) ? Math.max(1, Math.min(100, Math.round(Number(delayMs)))) : 12;
+  return `for i in 5 4 3 2 1; do printf "\\rTyping in %ss... " "$i"; sleep 1; done; echo "Go!"; printf '%s' '${b64}' | base64 -d | xdotool type --clearmodifiers --delay ${safeDelay} --file -`;
+}
+
+function buildAutotypeShellScript() {
+  return [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+    'MODE="${1:-code}"',
+    'if [[ "$MODE" == "reply" ]]; then',
+    '  SRC_FILE="$SCRIPT_DIR/latest-response.txt"',
+    'elif [[ "$MODE" == "code" ]]; then',
+    '  SRC_FILE="$SCRIPT_DIR/latest-code.txt"',
+    'else',
+    '  SRC_FILE="$1"',
+    'fi',
+    'if [[ ! -f "$SRC_FILE" ]]; then',
+    '  echo "AutoType source file not found: $SRC_FILE" >&2',
+    '  exit 1',
+    'fi',
+    'if ! command -v xdotool >/dev/null 2>&1; then',
+    '  echo "xdotool is required. Install with: sudo apt install xdotool" >&2',
+    '  exit 1',
+    'fi',
+    'echo "Click inside the paste-blocked website field now..."',
+    'for i in 5 4 3 2 1; do',
+    '  printf "\\rTyping %s in %ss... " "$(basename "$SRC_FILE")" "$i"',
+    '  sleep 1',
+    'done',
+    'echo "Go!"',
+    'xdotool type --clearmodifiers --delay "${AUTOTYPE_DELAY:-12}" --file "$SRC_FILE"',
+    'echo "Finished AutoType!"',
+    ''
+  ].join('\n');
+}
+
+async function openCustomFolderHandle() {
+  if (typeof indexedDB === 'undefined') return null;
+  try {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open(FOLDER_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const d = req.result;
+        if (!d.objectStoreNames.contains(FOLDER_IDB_STORE)) {
+          d.createObjectStore(FOLDER_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      const handle = await new Promise((resolve) => {
+        const tx = db.transaction(FOLDER_IDB_STORE, 'readonly');
+        const req = tx.objectStore(FOLDER_IDB_STORE).get(FOLDER_IDB_RECORD);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+      return handle;
+    } finally {
+      try { db.close(); } catch {}
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function writeToCustomDirectory(subDir, filename, content) {
+  try {
+    const rootHandle = await openCustomFolderHandle();
+    if (!rootHandle || typeof rootHandle.queryPermission !== 'function') return false;
+    const perm = await rootHandle.queryPermission({ mode: 'readwrite' });
+    if (perm !== 'granted') return false;
+    let targetDir = rootHandle;
+    if (subDir) {
+      targetDir = await rootHandle.getDirectoryHandle(subDir, { create: true });
+    }
+    const fileHandle = await targetDir.getFileHandle(filename, { create: true });
+    const writable = await fileHandle.createWritable();
+    await writable.write(content);
+    await writable.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function downloadFileToSubfolder(relativePath, content, mimeType = 'text/plain') {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome.downloads?.download) {
+        resolve(false);
+        return;
+      }
+      const bytes = new TextEncoder().encode(String(content ?? ''));
+      const dataUrl = `data:${mimeType};charset=utf-8;base64,${bytesToBase64(bytes)}`;
+      chrome.downloads.download(
+        {
+          url: dataUrl,
+          filename: relativePath,
+          conflictAction: 'overwrite',
+          saveAs: false
+        },
+        (downloadId) => {
+          if (chrome.runtime?.lastError || !downloadId) {
+            resolve(false);
+          } else {
+            antigravityDownloadIds.add(downloadId);
+            resolve(true);
+          }
+        }
+      );
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function saveSystemFolderFile(subfolder, subDir, filename, content, mimeType = 'text/plain') {
+  const safeSub = sanitizeSubfolderName(subfolder);
+  const relPath = subDir ? `${safeSub}/${subDir}/${filename}` : `${safeSub}/${filename}`;
+  const [dlOk, customOk] = await Promise.all([
+    downloadFileToSubfolder(relPath, content, mimeType),
+    writeToCustomDirectory(subDir, filename, content)
+  ]);
+  return { dlOk, customOk, relPath };
+}
+
+async function ensureAutotypeScriptExists(subfolder) {
+  const safeSub = sanitizeSubfolderName(subfolder);
+  if (writtenAutotypeScriptSubfolders.has(safeSub)) return;
+  const scriptText = buildAutotypeShellScript();
+  const res = await saveSystemFolderFile(safeSub, 'autotype', 'autotype.sh', scriptText, 'text/x-shellscript');
+  if (res.dlOk || res.customOk) {
+    writtenAutotypeScriptSubfolders.add(safeSub);
+  }
+}
+
+async function getFolderStatusInternal() {
+  const authSession = await getVerifiedGmailSession();
+  const [syncData, localData] = await Promise.all([
+    storageGet('sync', ['autoSaveConversations', 'saveSubfolder']),
+    storageGet('local', [CUSTOM_FOLDER_META_KEY])
+  ]);
+  const subfolder = sanitizeSubfolderName(syncData.saveSubfolder);
+  const autoSaveConversations = syncData.autoSaveConversations !== undefined ? Boolean(syncData.autoSaveConversations) : true;
+  const customFolderMeta = localData[CUSTOM_FOLDER_META_KEY] || null;
+  return {
+    ok: true,
+    authenticated: Boolean(authSession.authenticated),
+    autoSaveConversations,
+    subfolder,
+    defaultFolderPath: `~/Downloads/${subfolder}`,
+    customFolderName: customFolderMeta?.name || ''
+  };
+}
+
+async function exportConversationToFolders(payload = {}) {
+  const authSession = await getVerifiedGmailSession();
+  if (!authSession.authenticated || !authSession.user?.id) {
+    return {
+      ok: false,
+      status: 401,
+      authRequired: true,
+      error: authSession.error || 'Gmail sign-in required before saving conversations.'
+    };
+  }
+
+  const syncData = await storageGet('sync', ['saveSubfolder']);
+  const subfolder = sanitizeSubfolderName(payload.subfolder || syncData.saveSubfolder);
+  const convId = sanitizeFileSlug(payload.conversationId, `conv-${Date.now()}`);
+  const titleSlug = sanitizeFileSlug(payload.pageTitle || 'conversation', 'chat');
+  const fileBase = `${convId}_${titleSlug}`;
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+
+  const mdLines = [
+    `# Antigravity Conversation`,
+    `- **Account**: ${authSession.user.email || authSession.user.id}`,
+    `- **Model**: ${payload.model || 'gemini-4-hydrogen'}`,
+    payload.pageTitle ? `- **Page**: ${payload.pageTitle}` : '',
+    payload.pageUrl ? `- **URL**: ${payload.pageUrl}` : '',
+    `- **Saved At**: ${new Date().toISOString()}`,
+    '',
+    '---',
+    ''
+  ].filter((l) => l !== '');
+
+  for (const turn of messages) {
+    const roleLabel = turn.role === 'user' ? '## 👤 User' : '## ✨ Antigravity';
+    mdLines.push(roleLabel, '', String(turn.text || '').trim(), '');
+  }
+
+  const jsonPayload = JSON.stringify(
+    {
+      conversationId: convId,
+      account: authSession.user.email || authSession.user.id,
+      model: payload.model || 'gemini-4-hydrogen',
+      pageTitle: payload.pageTitle || '',
+      pageUrl: payload.pageUrl || '',
+      updatedAt: new Date().toISOString(),
+      messages: messages.map((m) => ({
+        role: m.role === 'user' ? 'user' : 'model',
+        text: String(m.text || '')
+      }))
+    },
+    null,
+    2
+  );
+
+  const writes = [
+    ensureAutotypeScriptExists(subfolder),
+    saveSystemFolderFile(subfolder, 'conversations', `${fileBase}.md`, mdLines.join('\n'), 'text/markdown'),
+    saveSystemFolderFile(subfolder, 'conversations', `${fileBase}.json`, jsonPayload, 'application/json')
+  ];
+
+  const latestReply = normalizeAutoTypeText(payload.latestReply || '');
+  if (latestReply.trim()) {
+    writes.push(
+      saveSystemFolderFile(subfolder, 'autotype', 'latest-response.txt', `${latestReply.trimEnd()}\n`, 'text/plain')
+    );
+    const codeBlocks = extractFencedCodeBlocks(latestReply);
+    if (codeBlocks.length > 0) {
+      writes.push(
+        saveSystemFolderFile(subfolder, 'autotype', 'latest-code.txt', `${codeBlocks[0]}\n`, 'text/plain')
+      );
+    }
+  }
+
+  await Promise.all(writes);
+  const status = await getFolderStatusInternal();
+  return {
+    ok: true,
+    subfolder: status.subfolder,
+    defaultFolderPath: status.defaultFolderPath,
+    customFolderName: status.customFolderName,
+    conversationFile: `${fileBase}.md`
+  };
+}
+
+async function saveAutoTypeSnippetToFolders({ text = '', isCode = true, delayMs = 12 } = {}) {
+  const authSession = await getVerifiedGmailSession();
+  if (!authSession.authenticated) {
+    return {
+      ok: false,
+      status: 401,
+      authRequired: true,
+      error: authSession.error || 'Gmail sign-in required for AutoType.'
+    };
+  }
+  const syncData = await storageGet('sync', ['saveSubfolder']);
+  const subfolder = sanitizeSubfolderName(syncData.saveSubfolder);
+  const normalized = normalizeAutoTypeText(text).trimEnd();
+  if (!normalized) {
+    return { ok: false, error: 'Nothing to AutoType.' };
+  }
+
+  const targetFile = isCode ? 'latest-code.txt' : 'latest-response.txt';
+  await Promise.all([
+    ensureAutotypeScriptExists(subfolder),
+    saveSystemFolderFile(subfolder, 'autotype', targetFile, `${normalized}\n`, 'text/plain')
+  ]);
+
+  return {
+    ok: true,
+    subfolder,
+    fileSaved: targetFile,
+    konsoleCommand: buildKonsoleAutoTypeCommand(normalized, delayMs),
+    folderCommand: `bash ~/Downloads/${subfolder}/autotype/autotype.sh ${isCode ? 'code' : 'reply'}`
+  };
+}
+
+// Handle Gmail Authentication lifecycle, encrypted Brain memory, folder export, AutoType, screenshots, and Vault operations
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'GET_AUTH_STATE') {
     getAuthStateInternal()
@@ -1473,6 +1831,61 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       })
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to save Brain memory') }));
+    return true;
+  }
+  if (msg?.type === 'GET_FOLDER_STATUS') {
+    getFolderStatusInternal()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Folder status check failed') }));
+    return true;
+  }
+  if (msg?.type === 'SET_CUSTOM_FOLDER_META') {
+    getVerifiedGmailSession()
+      .then(async (authSession) => {
+        if (!authSession.authenticated) {
+          return { ok: false, status: 401, authRequired: true, error: 'Gmail sign-in required.' };
+        }
+        const name = String(msg.folderName || '').trim().slice(0, 120);
+        if (name) {
+          await storageSet('local', { [CUSTOM_FOLDER_META_KEY]: { name, linkedAt: Date.now() } });
+        } else {
+          await storageRemove('local', [CUSTOM_FOLDER_META_KEY]);
+        }
+        return getFolderStatusInternal();
+      })
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to update folder link') }));
+    return true;
+  }
+  if (msg?.type === 'OPEN_FOLDER_SETUP') {
+    getVerifiedGmailSession()
+      .then((authSession) => {
+        if (!authSession.authenticated) {
+          return { ok: false, status: 401, authRequired: true, error: 'Gmail sign-in required.' };
+        }
+        if (chrome.tabs?.create && chrome.runtime?.getURL) {
+          chrome.tabs.create({ url: chrome.runtime.getURL('folder-setup.html') });
+        }
+        return { ok: true };
+      })
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to open folder setup') }));
+    return true;
+  }
+  if (msg?.type === 'SAVE_CONVERSATION_EXPORT') {
+    exportConversationToFolders(msg)
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to save conversation') }));
+    return true;
+  }
+  if (msg?.type === 'SAVE_AUTOTYPE_SNIPPET') {
+    saveAutoTypeSnippetToFolders({
+      text: msg.text || '',
+      isCode: msg.isCode !== false,
+      delayMs: msg.delayMs || 12
+    })
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to prepare AutoType') }));
     return true;
   }
 });

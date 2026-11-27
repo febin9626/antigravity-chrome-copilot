@@ -72,6 +72,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const checkAutoRead = document.getElementById('popup-auto-read');
   const checkBrainEnabled = document.getElementById('popup-brain-enabled');
   const brainCountLabel = document.getElementById('popup-brain-count');
+  const checkAutoSave = document.getElementById('popup-auto-save');
+  const folderPathLabel = document.getElementById('popup-folder-path');
+  const btnOpenFolderSetup = document.getElementById('btn-open-folder-setup-popup');
   const vaultCard = document.getElementById('popup-vault-card');
   const vaultBadge = document.getElementById('popup-vault-badge');
   const btnResetVault = document.getElementById('btn-reset-vault-popup');
@@ -167,6 +170,20 @@ document.addEventListener('DOMContentLoaded', () => {
       if (chrome.runtime.lastError || !res?.ok) return;
       const count = Array.isArray(res.memories) ? res.memories.length : 0;
       brainCountLabel.textContent = count > 0 ? `(${count} saved)` : '(empty)';
+    });
+  }
+
+  function refreshFolderStatus() {
+    if (!folderPathLabel || !authState.authenticated || typeof chrome?.runtime?.sendMessage !== 'function') {
+      if (folderPathLabel) folderPathLabel.textContent = '~/Downloads/Antigravity-Copilot';
+      return;
+    }
+    chrome.runtime.sendMessage({ type: 'GET_FOLDER_STATUS' }, (res) => {
+      if (chrome.runtime.lastError || !res?.ok) return;
+      const basePath = res.defaultFolderPath || '~/Downloads/Antigravity-Copilot';
+      folderPathLabel.textContent = res.customFolderName
+        ? `📁 ${res.customFolderName} (+ ${basePath})`
+        : basePath;
     });
   }
 
@@ -267,6 +284,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     applyVaultStatusUI(authState.vaultStatus);
     refreshBrainCount();
+    refreshFolderStatus();
   }
 
   function refreshAuthState() {
@@ -279,7 +297,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Load non-secret preferences & Gmail/Vault status (never loads keys or PINs)
   chrome.storage.sync.get(
-    ['model', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
+    ['model', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled', 'autoSaveConversations'],
     (res) => {
       if (!chrome.runtime.lastError && res) {
         applyModelToUI(sanitizeModel(res.model));
@@ -288,6 +306,9 @@ document.addEventListener('DOMContentLoaded', () => {
         checkAutoFallback.checked = res.autoFallback !== undefined ? res.autoFallback : true;
         checkAutoRead.checked = res.autoReadPage !== undefined ? res.autoReadPage : true;
         checkBrainEnabled.checked = res.brainEnabled !== undefined ? res.brainEnabled : true;
+        if (checkAutoSave) {
+          checkAutoSave.checked = res.autoSaveConversations !== undefined ? res.autoSaveConversations : true;
+        }
       }
       refreshAuthState();
     }
@@ -303,6 +324,8 @@ document.addEventListener('DOMContentLoaded', () => {
         changes.antigravityVaultCipher
       ) {
         refreshAuthState();
+      } else if (changes.antigravityCustomFolderMeta) {
+        refreshFolderStatus();
       } else if (Object.keys(changes).some((k) => k.startsWith('antigravityBrainVault_'))) {
         refreshBrainCount();
       }
@@ -399,6 +422,18 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  btnOpenFolderSetup?.addEventListener('click', () => {
+    if (!authState.authenticated) {
+      showNotice('Sign in with Gmail first to configure the conversation & AutoType folder.', true);
+      return;
+    }
+    chrome.runtime.sendMessage({ type: 'OPEN_FOLDER_SETUP' }, (resp) => {
+      if (chrome.runtime.lastError || !resp?.ok) {
+        showNotice(resp?.error || 'Could not open folder setup page.', true);
+      }
+    });
+  });
+
   // Verify & Seal API key inside Gmail-bound 5-Protocol Vault (key wiped immediately from DOM input)
   btnSave.addEventListener('click', () => {
     const newKey = normalizeApiKey(inputApiKey.value);
@@ -422,7 +457,8 @@ document.addEventListener('DOMContentLoaded', () => {
       showSelectionTooltip: checkShowSelection.checked,
       autoFallback: checkAutoFallback.checked,
       autoReadPage: checkAutoRead.checked,
-      brainEnabled: checkBrainEnabled.checked
+      brainEnabled: checkBrainEnabled.checked,
+      autoSaveConversations: checkAutoSave ? checkAutoSave.checked : true
     };
 
     showNotice('');

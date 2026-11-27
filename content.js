@@ -52,11 +52,16 @@
   const LEGACY_SYSTEM_INSTRUCTION =
     'You are Antigravity, an intelligent on-screen copilot. Keep responses insightful, well-structured, and concise. Format output using clean Markdown.';
 
-  const DEFAULT_SYSTEM_INSTRUCTION =
+  const PREV_DEFAULT_SYSTEM_INSTRUCTION =
     'You are Antigravity, an intelligent on-screen copilot. Keep responses insightful, well-structured, and concise. Format output using clean Markdown. ' +
     'When answering mathematics, engineering math, or physics numerical questions, always present solutions in Indian University exam/textbook style: ' +
     '(1) Structure cleanly with Given, To Find / To Prove, Formula, Step-by-Step Solution (using symbols like ∵, ∴, ⇒), and a final Answer or Hence Proved. ' +
     '(2) Never use computer programming notation (no * for multiplication, no sqrt(), raw ^, !=, or <=). Write genuine mathematical notation using clean math expressions ($...$ / $$...$$) and standard textbook symbols so equations, fractions, and matrices render visually.';
+
+  const DEFAULT_SYSTEM_INSTRUCTION =
+    PREV_DEFAULT_SYSTEM_INSTRUCTION +
+    ' ' +
+    '(3) When providing code, terminal commands, or answers for websites that block copy/paste, keep code in clean fenced blocks and include concise Linux Konsole/Terminal AutoType commands using `xdotool type --clearmodifiers --delay 12 --file -` when helpful so the user can type directly into paste-restricted sites.';
 
   function sanitizeModel(m) {
     if (!m || OUTDATED_MODELS.includes(m)) {
@@ -69,10 +74,69 @@
   }
 
   function sanitizeInstruction(instr) {
-    if (!instr || instr.trim() === LEGACY_SYSTEM_INSTRUCTION) {
+    if (
+      !instr ||
+      instr.trim() === LEGACY_SYSTEM_INSTRUCTION ||
+      instr.trim() === PREV_DEFAULT_SYSTEM_INSTRUCTION
+    ) {
       return DEFAULT_SYSTEM_INSTRUCTION;
     }
     return instr;
+  }
+
+  function sanitizeSubfolderName(name) {
+    const cleaned = String(name || '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/\.+/g, '.')
+      .split('/')
+      .map((seg) => seg.trim().replace(/^\.+|\.+$/g, '').replace(/[<>:"\\|?*\x00-\x1F]/g, '-'))
+      .filter((seg) => seg && seg !== '.' && seg !== '..')
+      .join('/');
+    return cleaned || 'Antigravity-Copilot';
+  }
+
+  function createConversationId() {
+    const d = new Date();
+    const stamp = [
+      d.getFullYear(),
+      String(d.getMonth() + 1).padStart(2, '0'),
+      String(d.getDate()).padStart(2, '0'),
+      '_',
+      String(d.getHours()).padStart(2, '0'),
+      String(d.getMinutes()).padStart(2, '0'),
+      String(d.getSeconds()).padStart(2, '0')
+    ].join('');
+    return `conv_${stamp}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function normalizeAutoTypePayload(text) {
+    return String(text || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/\u00A0/g, ' ')
+      .replace(/\s+$/, '');
+  }
+
+  function encodeUtf8Base64(text) {
+    const bytes = new TextEncoder().encode(String(text || ''));
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function buildKonsoleAutoTypeCommand(text, delayMs = 12) {
+    const normalized = normalizeAutoTypePayload(text);
+    const safeDelay = Math.max(2, Math.min(200, Math.round(Number(delayMs) || 12)));
+    const b64 = encodeUtf8Base64(normalized);
+    return `for i in 5 4 3 2 1; do printf "\\rTyping in %ss... " "$i"; sleep 1; done; echo "Go!"; printf '%s' '${b64}' | base64 -d | xdotool type --clearmodifiers --delay ${safeDelay} --file -`;
+  }
+
+  let activeConversationId = createConversationId();
+  function resetConversationId() {
+    activeConversationId = createConversationId();
   }
 
   function normalizeApiKey(raw) {
@@ -93,7 +157,9 @@
     showSelectionTooltip: true,
     autoFallback: true,
     autoReadPage: true,
-    brainEnabled: true
+    brainEnabled: true,
+    autoSaveConversations: true,
+    saveSubfolder: 'Antigravity-Copilot'
   };
 
   let authState = {
@@ -791,11 +857,14 @@
     .msg-actions {
       display: flex;
       justify-content: flex-end;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
       margin-top: 6px;
       padding-top: 4px;
       border-top: 1px solid rgba(51, 65, 85, 0.5);
     }
-    .msg-copy-btn {
+    .msg-copy-btn, .msg-autotype-btn {
       background: transparent;
       border: none;
       color: #94a3b8;
@@ -805,9 +874,19 @@
       border-radius: 4px;
       transition: all 0.15s;
     }
-    .msg-copy-btn:hover {
+    .msg-autotype-btn {
+      color: #a5b4fc;
+      background: rgba(99, 102, 241, 0.12);
+      border: 1px solid rgba(99, 102, 241, 0.35);
+    }
+    .msg-copy-btn:hover, .msg-autotype-btn:hover {
       background: #334155;
       color: #f8fafc;
+    }
+    .msg-autotype-btn.copied, .autotype-code-btn.copied {
+      background: rgba(16, 185, 129, 0.22);
+      border-color: rgba(16, 185, 129, 0.5);
+      color: #6ee7b7;
     }
     .message-bubble code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -816,6 +895,34 @@
       border-radius: 4px;
       font-size: 11px;
       color: #a5b4fc;
+    }
+    .code-block-wrap {
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      margin: 8px 0;
+      overflow: hidden;
+    }
+    .code-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 10px;
+      background: #1e293b;
+      border-bottom: 1px solid #334155;
+      font-size: 10px;
+      color: #94a3b8;
+    }
+    .code-lang {
+      text-transform: lowercase;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #cbd5e1;
+      font-weight: 600;
+    }
+    .code-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
     }
     .message-bubble pre {
       background: #0f172a;
@@ -826,27 +933,65 @@
       margin: 8px 0;
       position: relative;
     }
+    .code-block-wrap pre {
+      border: none;
+      border-radius: 0;
+      margin: 0;
+    }
     .message-bubble pre code {
       background: transparent;
       padding: 0;
       color: #cbd5e1;
       font-size: 12px;
     }
-    .copy-btn {
-      position: absolute;
-      top: 6px;
-      right: 6px;
-      background: #1e293b;
+    .copy-btn, .autotype-code-btn {
+      background: #0f172a;
       border: 1px solid #475569;
       color: #94a3b8;
-      padding: 3px 7px;
+      padding: 2px 7px;
       border-radius: 4px;
       font-size: 10px;
       cursor: pointer;
     }
-    .copy-btn:hover {
+    .autotype-code-btn {
+      color: #a5b4fc;
+      border-color: rgba(99, 102, 241, 0.45);
+      background: rgba(99, 102, 241, 0.12);
+    }
+    .copy-btn:hover, .autotype-code-btn:hover {
       color: #ffffff;
       background: #334155;
+    }
+    .btn-secondary-inline {
+      flex: 1;
+      background: #1e293b;
+      color: #c7d2fe;
+      border: 1px solid #475569;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .btn-secondary-inline:hover {
+      background: #334155;
+      color: #ffffff;
+    }
+    .autotype-toast {
+      display: none;
+      margin: 0 14px 8px 14px;
+      padding: 7px 10px;
+      border-radius: 7px;
+      background: rgba(15, 23, 42, 0.96);
+      border: 1px solid rgba(99, 102, 241, 0.5);
+      color: #c7d2fe;
+      font-size: 11px;
+      line-height: 1.4;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    }
+    .autotype-toast.active {
+      display: block;
     }
 
     /* Streaming Cursor */
@@ -1660,6 +1805,20 @@
           <input type="checkbox" id="check-brain-enabled"> Use Brain Memory across tabs
         </label>
       </div>
+      <div class="form-group">
+        <label class="form-checkbox-label">
+          <input type="checkbox" id="check-auto-save"> Auto-save Chats &amp; AutoType to System Folder
+        </label>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="input-save-subfolder">System Subfolder (inside ~/Downloads/)</label>
+        <input type="text" id="input-save-subfolder" class="form-input" placeholder="Antigravity-Copilot">
+        <div id="drawer-folder-status" style="font-size: 10px; color: #94a3b8; margin-top: 4px;">Target: ~/Downloads/Antigravity-Copilot</div>
+        <div style="display: flex; gap: 6px; margin-top: 6px;">
+          <button type="button" class="btn-secondary-inline" id="btn-open-folder-setup-drawer">📁 Pick Custom System Folder</button>
+          <button type="button" class="btn-secondary-inline" id="btn-export-conv-drawer">💾 Export Chat Now</button>
+        </div>
+      </div>
       <div id="settings-key-status" class="settings-key-status"></div>
       <button class="btn-save-settings" id="btn-save-settings">Verify & Save Settings</button>
     </div>
@@ -1685,6 +1844,8 @@
         </div>
       </div>
     </div>
+
+    <div id="autotype-toast" class="autotype-toast"></div>
 
     <footer class="copilot-footer">
       <div id="attachment-preview" style="display: none;"></div>
@@ -1760,6 +1921,12 @@
   const checkAutoFallback = shadow.getElementById('check-auto-fallback');
   const checkAutoRead = shadow.getElementById('check-auto-read');
   const checkBrainEnabled = shadow.getElementById('check-brain-enabled');
+  const checkAutoSave = shadow.getElementById('check-auto-save');
+  const inputSaveSubfolder = shadow.getElementById('input-save-subfolder');
+  const drawerFolderStatus = shadow.getElementById('drawer-folder-status');
+  const btnOpenFolderSetupDrawer = shadow.getElementById('btn-open-folder-setup-drawer');
+  const btnExportConvDrawer = shadow.getElementById('btn-export-conv-drawer');
+  const autotypeToast = shadow.getElementById('autotype-toast');
   const btnSaveSettings = shadow.getElementById('btn-save-settings');
   const chatMessages = shadow.getElementById('chat-messages');
   const emptyState = shadow.getElementById('empty-state');
@@ -1990,8 +2157,16 @@
     attachedContext = null;
     pendingImages = [];
     lastInjectedPageKey = null;
+    resetConversationId();
     updateBrainBadge();
     renderBrainList();
+    if (drawerFolderStatus) {
+      drawerFolderStatus.textContent = `Target: ~/Downloads/${sanitizeSubfolderName(config.saveSubfolder)}`;
+    }
+    if (autotypeToast) {
+      autotypeToast.classList.remove('active');
+      autotypeToast.textContent = '';
+    }
     if (chatMessages && emptyState) {
       chatMessages.innerHTML = '';
       chatMessages.appendChild(emptyState);
@@ -2163,7 +2338,17 @@
   if (isExtensionAlive()) {
     try {
       chrome.storage.sync.get(
-        ['model', 'systemInstruction', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
+        [
+          'model',
+          'systemInstruction',
+          'showFab',
+          'showSelectionTooltip',
+          'autoFallback',
+          'autoReadPage',
+          'brainEnabled',
+          'autoSaveConversations',
+          'saveSubfolder'
+        ],
         (res) => {
           if (chrome.runtime.lastError || !res) return;
           config = {
@@ -2174,7 +2359,9 @@
             showSelectionTooltip: res.showSelectionTooltip !== undefined ? res.showSelectionTooltip : true,
             autoFallback: res.autoFallback !== undefined ? res.autoFallback : true,
             autoReadPage: res.autoReadPage !== undefined ? res.autoReadPage : true,
-            brainEnabled: res.brainEnabled !== undefined ? res.brainEnabled : true
+            brainEnabled: res.brainEnabled !== undefined ? res.brainEnabled : true,
+            autoSaveConversations: res.autoSaveConversations !== undefined ? res.autoSaveConversations : true,
+            saveSubfolder: sanitizeSubfolderName(res.saveSubfolder)
           };
           updateFabVisibility();
           updateModelBadge();
@@ -2203,12 +2390,14 @@
         if (key === 'apiKey' || key === 'backupApiKeys') continue;
         if (key === 'model') config.model = sanitizeModel(change.newValue);
         else if (key === 'systemInstruction') config.systemInstruction = sanitizeInstruction(change.newValue);
+        else if (key === 'saveSubfolder') config.saveSubfolder = sanitizeSubfolderName(change.newValue);
         else config[key] = change.newValue;
       }
       updateFabVisibility();
       updateModelBadge();
       updateAutoReadPill();
       updateBrainBadge();
+      refreshDrawerFolderStatus();
     } else if (area === 'local') {
       if (
         changes.antigravityGmailSessionCipher ||
@@ -2217,6 +2406,8 @@
         changes.antigravityVaultCipher
       ) {
         refreshAuthState();
+      } else if (changes.antigravityCustomFolderMeta) {
+        refreshDrawerFolderStatus();
       } else if (Object.keys(changes).some((k) => k.startsWith('antigravityBrainVault_'))) {
         refreshBrainMemories();
       }
@@ -2368,6 +2559,23 @@
     settingsKeyStatus.textContent = msg;
   }
 
+  function refreshDrawerFolderStatus() {
+    if (!drawerFolderStatus) return;
+    if (!authState.authenticated || !isExtensionAlive()) {
+      drawerFolderStatus.textContent = `Target: ~/Downloads/${sanitizeSubfolderName(config.saveSubfolder)}`;
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage({ type: 'GET_FOLDER_STATUS' }, (resp) => {
+        if (chrome.runtime.lastError || !resp?.ok) return;
+        const basePath = resp.defaultFolderPath || `~/Downloads/${sanitizeSubfolderName(config.saveSubfolder)}`;
+        drawerFolderStatus.textContent = resp.customFolderName
+          ? `Syncing to: 📁 ${resp.customFolderName} (+ ${basePath})`
+          : `Syncing to: ${basePath}`;
+      });
+    } catch {}
+  }
+
   function populateSettingsForm() {
     setSettingsKeyStatus('', '');
     // Write-only guarantee: NEVER populate saved API keys back into any DOM input
@@ -2379,6 +2587,8 @@
     checkAutoFallback.checked = config.autoFallback !== false;
     checkAutoRead.checked = config.autoReadPage !== false;
     checkBrainEnabled.checked = config.brainEnabled !== false;
+    if (checkAutoSave) checkAutoSave.checked = config.autoSaveConversations !== false;
+    if (inputSaveSubfolder) inputSaveSubfolder.value = sanitizeSubfolderName(config.saveSubfolder);
 
     if (KNOWN_MODELS.includes(config.model)) {
       selectModel.value = config.model;
@@ -2391,6 +2601,7 @@
     }
     applyVaultStatusUI(vaultStatus);
     refreshAuthState();
+    refreshDrawerFolderStatus();
   }
 
   function runGmailDrawerLogin({ withFallback = false } = {}) {
@@ -2545,6 +2756,32 @@
     }
   }
 
+  btnOpenFolderSetupDrawer?.addEventListener('click', () => {
+    if (!requireDrawerAuth()) return;
+    if (!isExtensionAlive()) {
+      showReloadBanner();
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage({ type: 'OPEN_FOLDER_SETUP' }, (resp) => {
+        if (chrome.runtime.lastError || !resp?.ok) {
+          setSettingsKeyStatus('error', resp?.error || 'Could not open custom folder setup page.');
+        }
+      });
+    } catch {
+      showReloadBanner();
+    }
+  });
+
+  btnExportConvDrawer?.addEventListener('click', () => {
+    if (!requireDrawerAuth()) return;
+    if (!Array.isArray(conversationHistory) || conversationHistory.length === 0) {
+      setSettingsKeyStatus('info', 'Start a conversation first, then export it to your folder.');
+      return;
+    }
+    exportCurrentConversation('', { manual: true });
+  });
+
   btnSaveSettings.addEventListener('click', () => {
     const cleanedKey = normalizeApiKey(inputApiKey.value);
     const rawBackupInput = inputBackupKeys?.value || '';
@@ -2566,6 +2803,11 @@
     }
     chosenModel = sanitizeModel(chosenModel);
 
+    const safeSubfolder = sanitizeSubfolderName(
+      inputSaveSubfolder ? inputSaveSubfolder.value : config.saveSubfolder
+    );
+    if (inputSaveSubfolder) inputSaveSubfolder.value = safeSubfolder;
+
     const prefsConfig = {
       model: chosenModel,
       systemInstruction: sanitizeInstruction(inputInstructions.value.trim()),
@@ -2573,7 +2815,9 @@
       showSelectionTooltip: checkShowSelection.checked,
       autoFallback: checkAutoFallback.checked,
       autoReadPage: checkAutoRead.checked,
-      brainEnabled: checkBrainEnabled.checked
+      brainEnabled: checkBrainEnabled.checked,
+      autoSaveConversations: checkAutoSave ? checkAutoSave.checked : true,
+      saveSubfolder: safeSubfolder
     };
 
     if (!isExtensionAlive()) {
@@ -3130,6 +3374,7 @@
     if (!requireDrawerAuth()) return;
     conversationHistory = [];
     lastInjectedPageKey = null;
+    resetConversationId();
     chatMessages.innerHTML = '';
     chatMessages.appendChild(emptyState);
     emptyState.style.display = 'flex';
@@ -3543,15 +3788,39 @@
     const restoreTokenRe = new RegExp(`\\uE000(BLOCK|INLINE)_${nonce}_(\\d+)\\uE001`, 'g');
 
     // 1. Normalize line endings and protect fenced code blocks (plus trailing unclosed streaming code fence)
-    let working = md.replace(/\r\n?/g, '\n').replace(/```[^\n]*\n([\s\S]*?)```/g, (match, code) => {
+    let working = md.replace(/\r\n?/g, '\n').replace(/```([^\n]*)\n([\s\S]*?)```/g, (match, rawLang, code) => {
       const idx = blockTokens.length;
-      blockTokens.push(`<pre><button class="copy-btn">Copy</button><code>${escapeHtml(code.trim())}</code></pre>`);
+      const lang = (rawLang || '').trim().split(/\s+/)[0] || 'code';
+      blockTokens.push(
+        `<div class="code-block-wrap">` +
+          `<div class="code-header">` +
+            `<span class="code-lang">${escapeHtml(lang)}</span>` +
+            `<div class="code-actions">` +
+              `<button type="button" class="copy-btn">Copy</button>` +
+              `<button type="button" class="autotype-code-btn" title="Copy Kali Konsole xdotool AutoType command &amp; save to AutoType folder">⌨️ AutoType</button>` +
+            `</div>` +
+          `</div>` +
+          `<pre><code>${escapeHtml(code.trim())}</code></pre>` +
+        `</div>`
+      );
       return `\n\n${makeBlockToken(idx)}\n\n`;
     });
 
-    working = working.replace(/```[^\n]*\n([\s\S]*)$/, (match, code) => {
+    working = working.replace(/```([^\n]*)\n([\s\S]*)$/, (match, rawLang, code) => {
       const idx = blockTokens.length;
-      blockTokens.push(`<pre><button class="copy-btn">Copy</button><code>${escapeHtml(code)}</code></pre>`);
+      const lang = (rawLang || '').trim().split(/\s+/)[0] || 'code';
+      blockTokens.push(
+        `<div class="code-block-wrap">` +
+          `<div class="code-header">` +
+            `<span class="code-lang">${escapeHtml(lang)}</span>` +
+            `<div class="code-actions">` +
+              `<button type="button" class="copy-btn">Copy</button>` +
+              `<button type="button" class="autotype-code-btn" title="Copy Kali Konsole xdotool AutoType command &amp; save to AutoType folder">⌨️ AutoType</button>` +
+            `</div>` +
+          `</div>` +
+          `<pre><code>${escapeHtml(code)}</code></pre>` +
+        `</div>`
+      );
       return `\n\n${makeBlockToken(idx)}\n\n`;
     });
 
@@ -3832,14 +4101,124 @@
     }
   }
 
+  let autotypeToastTimer = null;
+  function showAutoTypeToast(message, durationMs = 4500) {
+    if (!autotypeToast) return;
+    autotypeToast.textContent = message;
+    autotypeToast.classList.add('active');
+    if (autotypeToastTimer) clearTimeout(autotypeToastTimer);
+    autotypeToastTimer = setTimeout(() => {
+      autotypeToast.classList.remove('active');
+    }, durationMs);
+  }
+
+  function extractBubbleAnswerText(bubble, fallbackText) {
+    if (!bubble) return fallbackText || '';
+    if (typeof bubble.cloneNode === 'function') {
+      const clone = bubble.cloneNode(true);
+      clone
+        .querySelectorAll?.('.msg-actions, .code-header, .brain-saved-pill, .fallback-banner')
+        ?.forEach((el) => el.remove());
+      const txt = (clone.innerText || clone.textContent || '').trim();
+      if (txt) return txt;
+    }
+    return (bubble.innerText || '')
+      .replace(/(?:📋 Copy Answer|⌨️ Konsole AutoType)\s*/g, '')
+      .trim() || fallbackText || '';
+  }
+
+  function triggerKonsoleAutoType({ text, isCode = false, buttonEl = null, defaultLabel = '⌨️ AutoType' }) {
+    if (!requireDrawerAuth()) return;
+    const normalized = normalizeAutoTypePayload(text);
+    if (!normalized) {
+      showAutoTypeToast('Nothing to AutoType yet.');
+      return;
+    }
+
+    const fallbackCmd = buildKonsoleAutoTypeCommand(normalized, 12);
+    const markCopied = (toastMsg) => {
+      if (buttonEl) {
+        buttonEl.classList?.add('copied');
+        buttonEl.textContent = '✓ Konsole Cmd Copied';
+        setTimeout(() => {
+          buttonEl.classList?.remove('copied');
+          buttonEl.textContent = defaultLabel;
+        }, 2500);
+      }
+      showAutoTypeToast(toastMsg);
+    };
+
+    try {
+      navigator.clipboard?.writeText(fallbackCmd).catch(() => {});
+    } catch {}
+
+    if (!isExtensionAlive()) {
+      markCopied('⌨️ Konsole AutoType command copied! Paste into Konsole & click target within 5s.');
+      return;
+    }
+
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: 'SAVE_AUTOTYPE_SNIPPET',
+          text: normalized,
+          isCode: Boolean(isCode),
+          delayMs: 12
+        },
+        (resp) => {
+          if (chrome.runtime.lastError || !resp || !resp.ok) {
+            if (resp?.authRequired) {
+              refreshAuthState();
+              return;
+            }
+            markCopied('⌨️ Konsole AutoType command copied! Paste into Konsole & click target within 5s.');
+            return;
+          }
+          const finalCmd = resp.konsoleCommand || fallbackCmd;
+          if (finalCmd && finalCmd !== fallbackCmd) {
+            try {
+              navigator.clipboard?.writeText(finalCmd).catch(() => {});
+            } catch {}
+          }
+          const savedTarget = resp.fileSaved || `~/Downloads/${sanitizeSubfolderName(resp.subfolder)}/autotype/`;
+          markCopied(
+            `✓ Konsole xdotool cmd copied & saved to ${savedTarget} — paste in Konsole, click blocked site within 5s!`
+          );
+        }
+      );
+    } catch {
+      markCopied('⌨️ Konsole AutoType command copied! Paste into Konsole & click target within 5s.');
+    }
+  }
+
   function attachCodeCopyHandlers(container) {
-    container.querySelectorAll('.copy-btn').forEach(btn => {
+    container.querySelectorAll('.copy-btn').forEach((btn) => {
+      if (btn.dataset?.boundCopy) return;
+      if (btn.dataset) btn.dataset.boundCopy = '1';
       btn.addEventListener('click', () => {
-        const code = btn.nextElementSibling?.innerText || '';
+        const wrap = typeof btn.closest === 'function' ? btn.closest('.code-block-wrap') : null;
+        const codeEl = wrap?.querySelector('pre code') || btn.nextElementSibling;
+        const code = codeEl?.textContent || codeEl?.innerText || '';
         navigator.clipboard?.writeText(code).then(() => {
           btn.textContent = 'Copied!';
           setTimeout(() => { btn.textContent = 'Copy'; }, 2000);
         }).catch(() => {});
+      });
+    });
+
+    container.querySelectorAll('.autotype-code-btn').forEach((btn) => {
+      if (btn.dataset?.boundAutotype) return;
+      if (btn.dataset) btn.dataset.boundAutotype = '1';
+      btn.addEventListener('click', () => {
+        const wrap = typeof btn.closest === 'function' ? btn.closest('.code-block-wrap') : null;
+        const codeEl = wrap?.querySelector('pre code');
+        const code = codeEl?.textContent || codeEl?.innerText || '';
+        triggerKonsoleAutoType({
+          text: code,
+          isCode: true,
+          buttonEl: btn,
+          defaultLabel: '⌨️ AutoType'
+        });
       });
     });
   }
@@ -3848,17 +4227,35 @@
     if (!bubble || !textToCopy || bubble.querySelector?.('.msg-actions')) return;
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
+
+    const btnAutotype = document.createElement('button');
+    btnAutotype.type = 'button';
+    btnAutotype.className = 'msg-autotype-btn';
+    btnAutotype.textContent = '⌨️ Konsole AutoType';
+    btnAutotype.title = 'Copy Kali Konsole xdotool AutoType command & save to AutoType folder';
+    btnAutotype.addEventListener('click', () => {
+      const payload = extractBubbleAnswerText(bubble, textToCopy);
+      triggerKonsoleAutoType({
+        text: payload,
+        isCode: false,
+        buttonEl: btnAutotype,
+        defaultLabel: '⌨️ Konsole AutoType'
+      });
+    });
+
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'msg-copy-btn';
     btn.textContent = '📋 Copy Answer';
     btn.addEventListener('click', () => {
-      const plain = bubble.innerText?.replace(/📋 Copy Answer\s*$/, '').trim() || textToCopy;
+      const plain = extractBubbleAnswerText(bubble, textToCopy);
       navigator.clipboard?.writeText(plain).then(() => {
         btn.textContent = '✓ Copied';
         setTimeout(() => { btn.textContent = '📋 Copy Answer'; }, 2000);
       }).catch(() => {});
     });
+
+    actions.appendChild(btnAutotype);
     actions.appendChild(btn);
     bubble.appendChild(actions);
   }
@@ -4042,6 +4439,63 @@
     }
   }
 
+  function exportCurrentConversation(latestReply = '', { manual = false } = {}) {
+    if (!authState.authenticated || !isExtensionAlive()) return;
+    if (!manual && config.autoSaveConversations === false) return;
+    if (!Array.isArray(conversationHistory) || conversationHistory.length === 0) return;
+
+    const serializedMessages = conversationHistory
+      .map((turn) => {
+        const txt = (turn?.parts || [])
+          .map((p) => (typeof p?.text === 'string' ? p.text : p?.inlineData ? '[Attached Image]' : ''))
+          .filter(Boolean)
+          .join('\n')
+          .trim();
+        return {
+          role: turn?.role === 'user' ? 'user' : 'model',
+          text: txt
+        };
+      })
+      .filter((m) => m.text);
+
+    if (serializedMessages.length === 0) return;
+
+    try {
+      chrome.runtime.sendMessage(
+        {
+          type: 'SAVE_CONVERSATION_EXPORT',
+          conversationId: activeConversationId,
+          pageTitle: document.title || 'Webpage',
+          pageUrl: window.location.href || '',
+          model: config.model,
+          subfolder: config.saveSubfolder,
+          latestReply: latestReply || serializedMessages[serializedMessages.length - 1]?.text || '',
+          messages: serializedMessages
+        },
+        (resp) => {
+          if (chrome.runtime.lastError || !resp) return;
+          if (!resp.ok) {
+            if (resp.authRequired) refreshAuthState();
+            if (manual && typeof setSettingsKeyStatus === 'function') {
+              setSettingsKeyStatus('error', resp.error || 'Could not export conversation.');
+            }
+            return;
+          }
+          if (manual) {
+            const target = resp.customFolderName
+              ? `${resp.customFolderName} (+ ${resp.defaultFolderPath})`
+              : resp.defaultFolderPath;
+            showAutoTypeToast(`✓ Conversation & AutoType files saved to ${target}`);
+            if (typeof setSettingsKeyStatus === 'function') {
+              setSettingsKeyStatus('ok', `✓ Saved ${resp.conversationFile} & autotype/autotype.sh`);
+            }
+          }
+          refreshDrawerFolderStatus();
+        }
+      );
+    } catch {}
+  }
+
   function finalizeModelResponse(bubble, fallbackBannerHtml, rawText, userTurn, emptyMsgHtml) {
     if (rawText) {
       const { cleanText, addedItems, forgottenCount } = applyBrainDirectives(rawText);
@@ -4056,6 +4510,7 @@
           role: 'model',
           parts: [{ text: displayText }]
         });
+        exportCurrentConversation(displayText);
         return;
       }
     }
