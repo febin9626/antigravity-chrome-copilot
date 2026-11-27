@@ -44,6 +44,33 @@ function normalizeApiKey(raw) {
 document.addEventListener('DOMContentLoaded', () => {
   const statusIndicator = document.getElementById('status-indicator');
   const statusText = document.getElementById('status-text');
+
+  // Auth0 Gate Elements
+  const auth0LockedView = document.getElementById('popup-auth0-locked-view');
+  const auth0Subtitle = document.getElementById('popup-auth0-subtitle');
+  const auth0SigninBox = document.getElementById('popup-auth0-signin-box');
+  const auth0TenantLabel = document.getElementById('popup-auth0-tenant-label');
+  const btnAuth0Signin = document.getElementById('btn-auth0-signin-popup');
+  const btnAuth0EditConfig = document.getElementById('btn-auth0-edit-config-popup');
+  const auth0SetupForm = document.getElementById('popup-auth0-setup-form');
+  const inputAuth0Domain = document.getElementById('popup-auth0-domain');
+  const inputAuth0ClientId = document.getElementById('popup-auth0-client-id');
+  const inputAuth0Audience = document.getElementById('popup-auth0-audience');
+  const auth0CallbackCode = document.getElementById('popup-auth0-callback-url');
+  const auth0LogoutCode = document.getElementById('popup-auth0-logout-url');
+  const btnCopyCallback = document.getElementById('btn-copy-callback-popup');
+  const btnCopyLogout = document.getElementById('btn-copy-logout-popup');
+  const btnAuth0SaveSignin = document.getElementById('btn-auth0-save-signin-popup');
+  const btnAuth0CancelEdit = document.getElementById('btn-auth0-cancel-edit-popup');
+
+  // Protected Content Elements
+  const protectedContent = document.getElementById('popup-protected-content');
+  const auth0Avatar = document.getElementById('popup-auth0-avatar');
+  const auth0UserName = document.getElementById('popup-auth0-user-name');
+  const auth0UserEmail = document.getElementById('popup-auth0-user-email');
+  const btnAuth0Reconfig = document.getElementById('btn-auth0-reconfig-popup');
+  const btnAuth0Signout = document.getElementById('btn-auth0-signout-popup');
+
   const inputApiKey = document.getElementById('popup-api-key');
   const selectModel = document.getElementById('popup-model');
   const inputCustomModel = document.getElementById('popup-custom-model');
@@ -55,10 +82,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const brainCountLabel = document.getElementById('popup-brain-count');
   const vaultCard = document.getElementById('popup-vault-card');
   const vaultBadge = document.getElementById('popup-vault-badge');
-  const btnBindGoogle = document.getElementById('btn-bind-google-popup');
-  const fallbackBindRow = document.getElementById('popup-fallback-bind-row');
-  const inputFallbackEmail = document.getElementById('popup-fallback-email');
-  const btnBindFallback = document.getElementById('btn-bind-fallback-popup');
   const btnResetVault = document.getElementById('btn-reset-vault-popup');
   const keyHint = document.getElementById('popup-key-hint');
   const btnSave = document.getElementById('btn-save-popup');
@@ -66,6 +89,17 @@ document.addEventListener('DOMContentLoaded', () => {
   const popupNotice = document.getElementById('popup-notice');
   const btnToggleTab = document.getElementById('btn-toggle-tab');
   const btnSummarizeTab = document.getElementById('btn-summarize-tab');
+
+  let authState = {
+    configured: false,
+    authenticated: false,
+    user: null,
+    config: null,
+    redirectUri: '',
+    logoutUri: '',
+    vaultStatus: { bound: false, accountMatch: false, email: '', hasKey: false, backupCount: 0 }
+  };
+  let isEditingAuth0Config = false;
 
   function applyModelToUI(modelValue) {
     if (KNOWN_MODELS.includes(modelValue)) {
@@ -88,98 +122,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  let vaultStatus = {
-    bound: false,
-    accountMatch: false,
-    email: '',
-    hasKey: false,
-    backupCount: 0
-  };
-
-  function applyVaultStatusUI(status) {
-    vaultStatus = status || vaultStatus;
-    vaultCard?.classList.remove('locked', 'mismatch');
-    if (fallbackBindRow) fallbackBindRow.style.display = 'none';
-
-    if (!vaultStatus.bound) {
-      btnBindGoogle.style.display = 'block';
-      btnResetVault.style.display = 'none';
-      vaultBadge.textContent = 'First-time setup: Bind your Google account once to lock & protect your API key (no re-bind needed unless removed).';
-      inputApiKey.disabled = true;
-      inputApiKey.placeholder = 'Bind Google account first...';
-      updateStatus(false, 'Bind Google Account Required');
-      return;
-    }
-
-    if (!vaultStatus.accountMatch) {
-      vaultCard?.classList.add('mismatch');
-      btnBindGoogle.style.display = 'none';
-      btnResetVault.style.display = 'inline-block';
-      vaultBadge.textContent = `Account mismatch: locked to ${vaultStatus.email} (active Chrome account: ${vaultStatus.mismatchEmail || 'other'}). Switch Chrome profile or reset vault.`;
-      inputApiKey.disabled = true;
-      inputApiKey.placeholder = 'Vault locked for another account';
-      updateStatus(false, 'Account Mismatch');
-      return;
-    }
-
-    vaultCard?.classList.add('locked');
-    btnBindGoogle.style.display = 'none';
-    btnResetVault.style.display = 'inline-block';
-    inputApiKey.disabled = false;
-    inputApiKey.value = '';
-    vaultBadge.textContent = `🔒 Bound to ${vaultStatus.email} • 5 Protocol Locks Active`;
-
-    if (vaultStatus.hasKey) {
-      inputApiKey.placeholder = '•••••••••••••••••••• (Sealed — enter only to replace)';
-      if (keyHint) {
-        keyHint.textContent = vaultStatus.backupCount > 0
-          ? `Key sealed (${vaultStatus.backupCount} backup key(s)) and never displayed. Leave blank to keep existing key.`
-          : 'Key is sealed and never displayed again. Leave blank to keep existing key.';
-      }
-      updateStatus(true);
-    } else {
-      inputApiKey.placeholder = 'Paste Gemini API key (write-only, never displayed)';
-      if (keyHint) {
-        keyHint.textContent = 'Protected by 5 Protocol Locks. Once saved, your key is never revealed anywhere.';
-      }
-      updateStatus(false);
-    }
-  }
-
-  function refreshVaultStatus() {
-    if (typeof chrome?.runtime?.sendMessage !== 'function') return;
-    chrome.runtime.sendMessage({ type: 'GET_VAULT_STATUS' }, (resp) => {
-      if (chrome.runtime.lastError || !resp || !resp.ok) return;
-      applyVaultStatusUI(resp);
-    });
-  }
-
-  // Load non-secret preferences & sealed vault status (never loads plaintext API keys)
-  chrome.storage.sync.get(
-    ['model', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
-    (res) => {
-      if (!chrome.runtime.lastError && res) {
-        const loadedModel = sanitizeModel(res.model);
-        applyModelToUI(loadedModel);
-
-        checkShowFab.checked = res.showFab !== undefined ? res.showFab : true;
-        checkShowSelection.checked = res.showSelectionTooltip !== undefined ? res.showSelectionTooltip : true;
-        checkAutoFallback.checked = res.autoFallback !== undefined ? res.autoFallback : true;
-        checkAutoRead.checked = res.autoReadPage !== undefined ? res.autoReadPage : true;
-        checkBrainEnabled.checked = res.brainEnabled !== undefined ? res.brainEnabled : true;
-      }
-      refreshVaultStatus();
-    }
-  );
-
-  if (chrome.storage.local?.get && brainCountLabel) {
-    chrome.storage.local.get(['antigravityMemories'], (localRes) => {
-      if (chrome.runtime.lastError || !localRes) return;
-      const count = Array.isArray(localRes.antigravityMemories) ? localRes.antigravityMemories.length : 0;
-      brainCountLabel.textContent = count > 0 ? `(${count} saved)` : '(empty)';
-    });
-  }
-
   function updateStatus(ready, errorLabel = null) {
     if (errorLabel) {
       statusIndicator.classList.remove('ready');
@@ -188,7 +130,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } else if (ready) {
       statusIndicator.classList.remove('error');
       statusIndicator.classList.add('ready');
-      statusText.textContent = 'Account Bound & Sealed';
+      statusText.textContent = 'Auth0 Verified & Sealed';
     } else {
       statusIndicator.classList.remove('ready', 'error');
       statusText.textContent = 'API Key Required';
@@ -216,42 +158,269 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function handleBindAccount(fallbackEmail = '') {
-    showNotice('');
-    btnBindGoogle.disabled = true;
-    btnBindGoogle.textContent = 'Binding Google Account...';
-    chrome.runtime.sendMessage({ type: 'BIND_GOOGLE_ACCOUNT', fallbackEmail }, (resp) => {
-      btnBindGoogle.disabled = false;
-      btnBindGoogle.textContent = '🔗 Bind Google Account';
-      if (chrome.runtime.lastError || !resp) {
-        showNotice('Could not reach extension service worker to bind account.', true);
-        return;
-      }
-      if (!resp.ok) {
-        if (resp.needsChromeSignIn && fallbackBindRow) {
-          fallbackBindRow.style.display = 'flex';
-        }
-        showNotice(resp.error || 'Google account binding failed.', true);
-        return;
-      }
-      if (resp.status) applyVaultStatusUI(resp.status);
-      else refreshVaultStatus();
-      saveToast.textContent = resp.status?.hasKey
-        ? 'Bound & existing key sealed with 5 locks!'
-        : 'Google account bound! Now paste your API key.';
-      saveToast.classList.add('visible');
-      setTimeout(() => saveToast.classList.remove('visible'), 2500);
+  function showToastMessage(msg, durationMs = 2500) {
+    saveToast.textContent = msg;
+    saveToast.classList.add('visible');
+    setTimeout(() => saveToast.classList.remove('visible'), durationMs);
+  }
+
+  function refreshBrainCount() {
+    if (!brainCountLabel || typeof chrome?.runtime?.sendMessage !== 'function') return;
+    if (!authState.authenticated) {
+      brainCountLabel.textContent = '(locked)';
+      return;
+    }
+    chrome.runtime.sendMessage({ type: 'GET_BRAIN_MEMORIES' }, (res) => {
+      if (chrome.runtime.lastError || !res?.ok) return;
+      const count = Array.isArray(res.memories) ? res.memories.length : 0;
+      brainCountLabel.textContent = count > 0 ? `(${count} saved)` : '(empty)';
     });
   }
 
-  btnBindGoogle?.addEventListener('click', () => handleBindAccount(''));
-  btnBindFallback?.addEventListener('click', () => handleBindAccount(inputFallbackEmail?.value || ''));
+  function applyVaultStatusUI(status) {
+    const vStatus = status || authState.vaultStatus || {};
+    authState.vaultStatus = vStatus;
+    vaultCard?.classList.remove('locked', 'mismatch');
+
+    if (!authState.authenticated) {
+      inputApiKey.disabled = true;
+      inputApiKey.value = '';
+      return;
+    }
+
+    if (vStatus.bound && !vStatus.accountMatch) {
+      vaultCard?.classList.add('mismatch');
+      btnResetVault.style.display = 'inline-block';
+      vaultBadge.textContent = `Account mismatch: vault belongs to ${vStatus.email || vStatus.sub}, not ${vStatus.mismatchEmail || authState.user?.email}. Reset vault to re-seal for this Auth0 user.`;
+      inputApiKey.disabled = true;
+      inputApiKey.value = '';
+      inputApiKey.placeholder = 'Vault locked for another Auth0 user';
+      updateStatus(false, 'Account Mismatch');
+      return;
+    }
+
+    vaultCard?.classList.add('locked');
+    btnResetVault.style.display = vStatus.hasKey ? 'inline-block' : 'none';
+    inputApiKey.disabled = false;
+    inputApiKey.value = '';
+    const displayId = vStatus.email || authState.user?.email || authState.user?.sub || 'Auth0 User';
+    vaultBadge.textContent = `🔒 Auth0 Bound (${displayId}) • 5 Protocol Locks Active`;
+
+    if (vStatus.hasKey) {
+      inputApiKey.placeholder = '•••••••••••••••••••• (Sealed — enter only to replace)';
+      if (keyHint) {
+        keyHint.textContent = vStatus.backupCount > 0
+          ? `Key sealed (${vStatus.backupCount} backup key(s)) and never displayed. Leave blank to keep existing key.`
+          : 'Key is sealed and never displayed again. Leave blank to keep existing key.';
+      }
+      updateStatus(true);
+    } else {
+      inputApiKey.placeholder = 'Paste Gemini API key (write-only, never displayed)';
+      if (keyHint) {
+        keyHint.textContent = 'Protected by Auth0 Identity & 5 Protocol Locks. Once saved, your key is never revealed.';
+      }
+      updateStatus(false);
+    }
+  }
+
+  function applyAuthStateUI(nextState) {
+    if (!nextState) return;
+    authState = nextState;
+
+    if (auth0CallbackCode) auth0CallbackCode.textContent = authState.redirectUri || '';
+    if (auth0LogoutCode) auth0LogoutCode.textContent = authState.logoutUri || '';
+
+    const showSetup = !authState.configured || isEditingAuth0Config;
+    if (!authState.authenticated || isEditingAuth0Config) {
+      auth0LockedView.style.display = 'flex';
+      protectedContent.style.display = 'none';
+
+      if (showSetup) {
+        auth0SigninBox.style.display = 'none';
+        auth0SetupForm.style.display = 'flex';
+        if (authState.config) {
+          if (inputAuth0Domain && !inputAuth0Domain.value) inputAuth0Domain.value = authState.config.domain || '';
+          if (inputAuth0ClientId && !inputAuth0ClientId.value) inputAuth0ClientId.value = authState.config.clientId || '';
+          if (inputAuth0Audience && !inputAuth0Audience.value) inputAuth0Audience.value = authState.config.audience || '';
+        }
+        if (btnAuth0CancelEdit) {
+          btnAuth0CancelEdit.style.display = authState.configured ? 'inline-block' : 'none';
+        }
+        if (auth0Subtitle) {
+          auth0Subtitle.textContent = authState.configured
+            ? 'Update your Auth0 SPA/Native application credentials and re-authenticate.'
+            : 'First-time setup: connect your Auth0 tenant to lock the entire Copilot.';
+        }
+      } else {
+        auth0SetupForm.style.display = 'none';
+        auth0SigninBox.style.display = 'flex';
+        if (auth0TenantLabel) {
+          auth0TenantLabel.textContent = `Tenant: ${authState.config?.domain || ''}`;
+        }
+        if (auth0Subtitle) {
+          auth0Subtitle.textContent = authState.error || 'Sign in with Auth0 PKCE to unlock Copilot, Brain Memory, and your API Vault.';
+        }
+      }
+
+      updateStatus(false, authState.configured ? 'Auth0 Sign-In Required' : 'Auth0 Setup Required');
+      refreshBrainCount();
+      return;
+    }
+
+    auth0LockedView.style.display = 'none';
+    protectedContent.style.display = 'block';
+
+    const displayName = authState.user?.name || authState.user?.email || 'Auth0 User';
+    const displayEmail = authState.user?.email || authState.user?.sub || '';
+    if (auth0Avatar) auth0Avatar.textContent = displayName.trim().charAt(0).toUpperCase() || 'A';
+    if (auth0UserName) auth0UserName.textContent = displayName;
+    if (auth0UserEmail) {
+      auth0UserEmail.textContent = authState.user?.email_verified
+        ? `${displayEmail} ✓`
+        : displayEmail;
+    }
+
+    applyVaultStatusUI(authState.vaultStatus);
+    refreshBrainCount();
+  }
+
+  function refreshAuthState() {
+    if (typeof chrome?.runtime?.sendMessage !== 'function') return;
+    chrome.runtime.sendMessage({ type: 'GET_AUTH_STATE' }, (resp) => {
+      if (chrome.runtime.lastError || !resp || !resp.ok) return;
+      applyAuthStateUI(resp);
+    });
+  }
+
+  // Load non-secret preferences & Auth0/Vault status (never loads keys or tokens)
+  chrome.storage.sync.get(
+    ['model', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
+    (res) => {
+      if (!chrome.runtime.lastError && res) {
+        applyModelToUI(sanitizeModel(res.model));
+        checkShowFab.checked = res.showFab !== undefined ? res.showFab : true;
+        checkShowSelection.checked = res.showSelectionTooltip !== undefined ? res.showSelectionTooltip : true;
+        checkAutoFallback.checked = res.autoFallback !== undefined ? res.autoFallback : true;
+        checkAutoRead.checked = res.autoReadPage !== undefined ? res.autoReadPage : true;
+        checkBrainEnabled.checked = res.brainEnabled !== undefined ? res.brainEnabled : true;
+      }
+      refreshAuthState();
+    }
+  );
+
+  if (chrome.storage?.onChanged?.addListener) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local') return;
+      if (
+        changes.antigravityAuth0SessionCipher ||
+        changes.antigravityAuth0Config ||
+        changes.antigravityVaultMeta ||
+        changes.antigravityVaultCipher
+      ) {
+        refreshAuthState();
+      } else if (Object.keys(changes).some((k) => k.startsWith('antigravityBrainVault_'))) {
+        refreshBrainCount();
+      }
+    });
+  }
+
+  function copyUrlWithFeedback(text, btn) {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(() => {
+      const orig = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = orig; }, 1200);
+    }).catch(() => {});
+  }
+
+  btnCopyCallback?.addEventListener('click', () => copyUrlWithFeedback(authState.redirectUri, btnCopyCallback));
+  btnCopyLogout?.addEventListener('click', () => copyUrlWithFeedback(authState.logoutUri, btnCopyLogout));
+
+  btnAuth0EditConfig?.addEventListener('click', () => {
+    isEditingAuth0Config = true;
+    showNotice('');
+    applyAuthStateUI(authState);
+  });
+
+  btnAuth0Reconfig?.addEventListener('click', () => {
+    isEditingAuth0Config = true;
+    showNotice('');
+    if (authState.config) {
+      inputAuth0Domain.value = authState.config.domain || '';
+      inputAuth0ClientId.value = authState.config.clientId || '';
+      inputAuth0Audience.value = authState.config.audience || '';
+    }
+    applyAuthStateUI(authState);
+  });
+
+  btnAuth0CancelEdit?.addEventListener('click', () => {
+    isEditingAuth0Config = false;
+    showNotice('');
+    applyAuthStateUI(authState);
+  });
+
+  function runAuth0Login({ withFormConfig = false } = {}) {
+    showNotice('');
+    const activeBtn = withFormConfig ? btnAuth0SaveSignin : btnAuth0Signin;
+    const origText = activeBtn.textContent;
+    activeBtn.disabled = true;
+    activeBtn.textContent = 'Opening Auth0 Login...';
+
+    const payload = { type: 'AUTH0_LOGIN' };
+    if (withFormConfig) {
+      payload.config = {
+        domain: inputAuth0Domain?.value || '',
+        clientId: inputAuth0ClientId?.value || '',
+        audience: inputAuth0Audience?.value || ''
+      };
+    }
+
+    chrome.runtime.sendMessage(payload, (resp) => {
+      activeBtn.disabled = false;
+      activeBtn.textContent = origText;
+
+      if (chrome.runtime.lastError || !resp) {
+        showNotice('Could not reach extension service worker for Auth0 login.', true);
+        return;
+      }
+      if (!resp.ok) {
+        showNotice(resp.error || 'Auth0 sign-in failed.', true);
+        return;
+      }
+      isEditingAuth0Config = false;
+      if (resp.state) applyAuthStateUI(resp.state);
+      else refreshAuthState();
+      showToastMessage('Signed in with Auth0!', 2500);
+    });
+  }
+
+  btnAuth0Signin?.addEventListener('click', () => runAuth0Login({ withFormConfig: false }));
+  btnAuth0SaveSignin?.addEventListener('click', () => runAuth0Login({ withFormConfig: true }));
+
+  btnAuth0Signout?.addEventListener('click', () => {
+    showNotice('');
+    btnAuth0Signout.disabled = true;
+    chrome.runtime.sendMessage({ type: 'AUTH0_LOGOUT' }, (resp) => {
+      btnAuth0Signout.disabled = false;
+      inputApiKey.value = '';
+      if (chrome.runtime.lastError || !resp?.ok) {
+        showNotice(resp?.error || 'Could not sign out cleanly.', true);
+        return;
+      }
+      isEditingAuth0Config = false;
+      if (resp.state) applyAuthStateUI(resp.state);
+      else refreshAuthState();
+      showToastMessage('Signed out of Auth0 & locked vault.', 2200);
+    });
+  });
+
   btnResetVault?.addEventListener('click', () => {
     chrome.runtime.sendMessage({ type: 'RESET_VAULT' }, (resp) => {
       if (chrome.runtime.lastError || !resp?.ok) return;
       inputApiKey.value = '';
-      applyVaultStatusUI(resp.status);
-      showNotice('Vault reset and unbound.', false);
+      if (resp.state) applyAuthStateUI(resp.state);
+      else applyVaultStatusUI(resp.status);
+      showNotice('API Key Vault reset for this Auth0 user.', false);
     });
   });
 
@@ -265,10 +434,15 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Verify & Seal API key inside 5-Protocol Vault (key is wiped immediately from input and never shown again)
+  // Verify & Seal API key inside Auth0-bound 5-Protocol Vault (key wiped immediately from DOM input)
   btnSave.addEventListener('click', () => {
     const newKey = normalizeApiKey(inputApiKey.value);
     inputApiKey.value = '';
+
+    if (!authState.authenticated) {
+      showNotice('Sign in with Auth0 first to unlock settings and seal API keys.', true);
+      return;
+    }
 
     let model = selectModel.value;
     if (model === 'custom') {
@@ -288,22 +462,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     showNotice('');
 
-    if (!vaultStatus.bound) {
-      persistNonSecretSettings(prefsPayload);
-      showNotice('Please click "Bind Google Account" above first before sealing an API key.', true);
-      return;
-    }
-
-    if (!newKey && vaultStatus.hasKey) {
+    if (!newKey && authState.vaultStatus?.hasKey) {
       persistNonSecretSettings(prefsPayload, () => {
-        saveToast.textContent = 'Settings updated (sealed key kept)!';
-        saveToast.classList.add('visible');
-        setTimeout(() => saveToast.classList.remove('visible'), 2200);
+        showToastMessage('Settings updated (sealed key kept)!', 2200);
       });
       return;
     }
 
-    if (!newKey && !vaultStatus.hasKey) {
+    if (!newKey && !authState.vaultStatus?.hasKey) {
       persistNonSecretSettings(prefsPayload);
       showNotice('Enter your Gemini API key once to lock it in the 5-Protocol Vault.', true);
       return;
@@ -323,6 +489,9 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (!resp.ok) {
+        if (resp.authRequired) {
+          refreshAuthState();
+        }
         persistNonSecretSettings(prefsPayload);
         updateStatus(false, `API Key Error (${resp.status || 'Locked'})`);
         showNotice(resp.error || 'Gemini API rejected this API key.', true);
@@ -331,13 +500,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
       persistNonSecretSettings(prefsPayload, () => {
         if (resp.vaultStatus) applyVaultStatusUI(resp.vaultStatus);
-        else refreshVaultStatus();
+        else refreshAuthState();
         if (resp.networkWarning) {
           showNotice(resp.networkWarning, true);
         }
-        saveToast.textContent = 'Key verified & sealed with 5 Protocol Locks!';
-        saveToast.classList.add('visible');
-        setTimeout(() => saveToast.classList.remove('visible'), 2500);
+        showToastMessage('Key verified & sealed with Auth0 5-Protocol Locks!', 2500);
       });
     });
   });
@@ -387,6 +554,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Open on active tab
   btnToggleTab.addEventListener('click', async () => {
+    if (!authState.authenticated) return;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab && tab.id) {
       const ok = await sendToTabOrInject(tab, { action: 'TOGGLE_OVERLAY', source: 'popup' });
@@ -400,6 +568,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Summarize on active tab
   btnSummarizeTab.addEventListener('click', async () => {
+    if (!authState.authenticated) return;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (tab && tab.id) {
       const ok = await sendToTabOrInject(tab, { action: 'TRIGGER_ACTION', subAction: 'SUMMARIZE' });

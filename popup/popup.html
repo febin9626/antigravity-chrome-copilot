@@ -21,90 +21,148 @@
       </div>
     </header>
 
-    <div class="quick-launch-card">
-      <button class="btn-primary" id="btn-toggle-tab">
-        <svg viewBox="0 0 24 24"><path d="M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/></svg>
-        <span>Open on Current Tab (Alt+A)</span>
-      </button>
-      <button class="btn-secondary" id="btn-summarize-tab">
-        <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h11v2H4z"/></svg>
-        <span>Summarize Current Page</span>
-      </button>
+    <div id="popup-auth0-locked-view" class="auth0-locked-view">
+      <div class="auth0-lock-header">
+        <div class="auth0-shield">🔐</div>
+        <div>
+          <div class="auth0-lock-title">Protected by Auth0</div>
+          <div id="popup-auth0-subtitle" class="auth0-lock-sub">Sign in with Auth0 PKCE to unlock Copilot, Brain Memory, and your API Vault.</div>
+        </div>
+      </div>
+
+      <div id="popup-auth0-signin-box" class="auth0-signin-box" style="display: none;">
+        <div id="popup-auth0-tenant-label" class="auth0-tenant-pill"></div>
+        <button type="button" id="btn-auth0-signin-popup" class="btn-bind">🔐 Sign In with Auth0</button>
+        <button type="button" id="btn-auth0-edit-config-popup" class="btn-secondary-sm">Configure Auth0 Tenant</button>
+      </div>
+
+      <div id="popup-auth0-setup-form" class="auth0-setup-form" style="display: none;">
+        <div class="form-group">
+          <label for="popup-auth0-domain" class="form-label">Auth0 Tenant Domain</label>
+          <input type="text" id="popup-auth0-domain" class="form-input" placeholder="your-tenant.us.auth0.com" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="popup-auth0-client-id" class="form-label">Auth0 Client ID (SPA / Native, Auth Method: None)</label>
+          <input type="text" id="popup-auth0-client-id" class="form-input" placeholder="Paste Auth0 Application Client ID" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label for="popup-auth0-audience" class="form-label">API Audience (Optional)</label>
+          <input type="text" id="popup-auth0-audience" class="form-input" placeholder="https://api.example.com (optional)" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="auth0-url-box">
+          <div class="auth0-url-title">Add to Auth0 Dashboard → Allowed Callback & Logout URLs:</div>
+          <div class="auth0-url-row">
+            <code id="popup-auth0-callback-url" class="auth0-url-code"></code>
+            <button type="button" id="btn-copy-callback-popup" class="btn-copy-mini">Copy</button>
+          </div>
+          <div class="auth0-url-row" style="margin-top: 4px;">
+            <code id="popup-auth0-logout-url" class="auth0-url-code"></code>
+            <button type="button" id="btn-copy-logout-popup" class="btn-copy-mini">Copy</button>
+          </div>
+        </div>
+        <div class="auth0-form-actions">
+          <button type="button" id="btn-auth0-save-signin-popup" class="btn-bind">Save & Sign In with Auth0</button>
+          <button type="button" id="btn-auth0-cancel-edit-popup" class="btn-secondary-sm" style="display: none;">Cancel</button>
+        </div>
+      </div>
     </div>
 
-    <div class="section-divider"></div>
-
-    <div class="form-section">
-      <div id="popup-vault-card" class="vault-card">
-        <div id="popup-vault-badge" class="vault-badge">Checking Google account binding...</div>
-        <button type="button" id="btn-bind-google-popup" class="btn-bind" style="display: none;">🔗 Bind Google Account</button>
-        <div id="popup-fallback-bind-row" class="fallback-bind-row" style="display: none;">
-          <input type="email" id="popup-fallback-email" class="form-input" placeholder="Enter your Google email (e.g. name@gmail.com)">
-          <button type="button" id="btn-bind-fallback-popup" class="btn-bind">Bind Email to Profile</button>
+    <div id="popup-protected-content" style="display: none;">
+      <div id="popup-auth0-session-card" class="auth0-session-card">
+        <div class="auth0-user-row">
+          <div id="popup-auth0-avatar" class="auth0-avatar">A</div>
+          <div class="auth0-user-meta">
+            <div id="popup-auth0-user-name" class="auth0-user-name">Authenticated User</div>
+            <div id="popup-auth0-user-email" class="auth0-user-email"></div>
+          </div>
         </div>
-        <button type="button" id="btn-reset-vault-popup" class="btn-reset-vault" style="display: none;">Reset & Unbind Vault</button>
-      </div>
-
-      <div class="form-group">
-        <label for="popup-api-key" class="form-label">
-          Google Gemini API Key (Write-Only 🔒)
-          <a href="https://aistudio.google.com/api-keys" target="_blank" class="helper-link">Get Free Key ↗</a>
-        </label>
-        <div class="input-wrapper">
-          <input type="password" id="popup-api-key" placeholder="Paste Gemini key (never displayed after lock)" spellcheck="false" autocomplete="off">
+        <div class="auth0-session-actions">
+          <button type="button" id="btn-auth0-reconfig-popup" class="btn-secondary-sm">Tenant</button>
+          <button type="button" id="btn-auth0-signout-popup" class="btn-reset-vault">Sign Out</button>
         </div>
-        <div id="popup-key-hint" class="key-hint">Protected by 5 Protocol Locks. Once saved, the key is never revealed.</div>
       </div>
 
-      <div class="form-group">
-        <label for="popup-model" class="form-label">Model</label>
-        <select id="popup-model" class="form-select">
-          <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Recommended Daily Driver)</option>
-          <option value="gemini-4-neon">Gemini 4 Neon (Frontier Reasoning - Paid Tier)</option>
-          <option value="gemini-4-carbon">Gemini 4 Carbon (Deep Reasoning)</option>
-          <option value="gemini-4-argon">Gemini 4 Argon (Fast Interactive)</option>
-          <option value="gemini-3.8-flash">Gemini 3.8 Flash (High Speed & Efficiency)</option>
-          <option value="gemini-3.6-flash">Gemini 3.6 Flash (Fast Workhorse)</option>
-          <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (High Throughput)</option>
-          <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite (Ultra-Fast)</option>
-          <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview (Complex Tasks)</option>
-          <option value="custom">Custom Model ID...</option>
-        </select>
-        <input type="text" id="popup-custom-model" class="form-input" placeholder="e.g. gemini-4-hydrogen" style="display: none; margin-top: 6px;">
+      <div class="quick-launch-card">
+        <button class="btn-primary" id="btn-toggle-tab">
+          <svg viewBox="0 0 24 24"><path d="M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/></svg>
+          <span>Open on Current Tab (Alt+A)</span>
+        </button>
+        <button class="btn-secondary" id="btn-summarize-tab">
+          <svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zm0 5h16v2H4zm0 5h11v2H4z"/></svg>
+          <span>Summarize Current Page</span>
+        </button>
       </div>
 
-      <div class="toggle-group">
-        <label class="switch-row">
-          <span>Floating Screen Tab</span>
-          <input type="checkbox" id="popup-show-fab">
-          <span class="slider"></span>
-        </label>
-        <label class="switch-row">
-          <span>Selection Tooltip Bubble</span>
-          <input type="checkbox" id="popup-show-selection">
-          <span class="slider"></span>
-        </label>
-        <label class="switch-row">
-          <span>Auto-fallback on High Demand (503)</span>
-          <input type="checkbox" id="popup-auto-fallback">
-          <span class="slider"></span>
-        </label>
-        <label class="switch-row">
-          <span>Auto-read active tab</span>
-          <input type="checkbox" id="popup-auto-read">
-          <span class="slider"></span>
-        </label>
-        <label class="switch-row">
-          <span>Use Brain Memory <small id="popup-brain-count" style="color: #818cf8;"></small></span>
-          <input type="checkbox" id="popup-brain-enabled">
-          <span class="slider"></span>
-        </label>
-      </div>
+      <div class="section-divider"></div>
 
-      <button class="btn-save" id="btn-save-popup">Verify & Save Settings</button>
-      <div id="save-toast" class="save-toast">Saved successfully!</div>
-      <div id="popup-notice" class="popup-notice"></div>
+      <div class="form-section">
+        <div id="popup-vault-card" class="vault-card">
+          <div id="popup-vault-badge" class="vault-badge">Checking Auth0 vault lock...</div>
+          <button type="button" id="btn-reset-vault-popup" class="btn-reset-vault" style="display: none;">Reset API Key Vault</button>
+        </div>
+
+        <div class="form-group">
+          <label for="popup-api-key" class="form-label">
+            Google Gemini API Key (Write-Only 🔒)
+            <a href="https://aistudio.google.com/api-keys" target="_blank" class="helper-link">Get Free Key ↗</a>
+          </label>
+          <div class="input-wrapper">
+            <input type="password" id="popup-api-key" placeholder="Paste Gemini key (never displayed after lock)" spellcheck="false" autocomplete="off">
+          </div>
+          <div id="popup-key-hint" class="key-hint">Protected by Auth0 Identity & 5 Protocol Locks. Once saved, the key is never revealed.</div>
+        </div>
+
+        <div class="form-group">
+          <label for="popup-model" class="form-label">Model</label>
+          <select id="popup-model" class="form-select">
+            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Recommended Daily Driver)</option>
+            <option value="gemini-4-neon">Gemini 4 Neon (Frontier Reasoning - Paid Tier)</option>
+            <option value="gemini-4-carbon">Gemini 4 Carbon (Deep Reasoning)</option>
+            <option value="gemini-4-argon">Gemini 4 Argon (Fast Interactive)</option>
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash (High Speed & Efficiency)</option>
+            <option value="gemini-3.6-flash">Gemini 3.6 Flash (Fast Workhorse)</option>
+            <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (High Throughput)</option>
+            <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite (Ultra-Fast)</option>
+            <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview (Complex Tasks)</option>
+            <option value="custom">Custom Model ID...</option>
+          </select>
+          <input type="text" id="popup-custom-model" class="form-input" placeholder="e.g. gemini-4-hydrogen" style="display: none; margin-top: 6px;">
+        </div>
+
+        <div class="toggle-group">
+          <label class="switch-row">
+            <span>Floating Screen Tab</span>
+            <input type="checkbox" id="popup-show-fab">
+            <span class="slider"></span>
+          </label>
+          <label class="switch-row">
+            <span>Selection Tooltip Bubble</span>
+            <input type="checkbox" id="popup-show-selection">
+            <span class="slider"></span>
+          </label>
+          <label class="switch-row">
+            <span>Auto-fallback on High Demand (503)</span>
+            <input type="checkbox" id="popup-auto-fallback">
+            <span class="slider"></span>
+          </label>
+          <label class="switch-row">
+            <span>Auto-read active tab</span>
+            <input type="checkbox" id="popup-auto-read">
+            <span class="slider"></span>
+          </label>
+          <label class="switch-row">
+            <span>Use Brain Memory <small id="popup-brain-count" style="color: #818cf8;"></small></span>
+            <input type="checkbox" id="popup-brain-enabled">
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <button class="btn-save" id="btn-save-popup">Verify & Save Settings</button>
+      </div>
     </div>
+
+    <div id="save-toast" class="save-toast">Saved successfully!</div>
+    <div id="popup-notice" class="popup-notice"></div>
 
     <footer class="popup-footer">
       <div>Tip: Drag the drawer's left border on screen to resize!</div>
