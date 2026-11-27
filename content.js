@@ -33,8 +33,10 @@
     'gemini-4-carbon',
     'gemini-4-argon',
     'gemini-3.8-flash',
-    'gemini-3.8-pro',
-    'gemini-3.5-flash-lite'
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-3.1-pro-preview'
   ];
 
   const OUTDATED_MODELS = [
@@ -60,6 +62,9 @@
     if (!m || OUTDATED_MODELS.includes(m)) {
       return 'gemini-4-hydrogen';
     }
+    if (m === 'gemini-3.8-pro') {
+      return 'gemini-4-argon';
+    }
     return m;
   }
 
@@ -83,6 +88,7 @@
 
   let config = {
     apiKey: '',
+    backupApiKeys: '',
     model: 'gemini-4-hydrogen',
     systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
     showFab: true,
@@ -1380,15 +1386,21 @@
         <div style="font-size: 11px; color: #64748b; margin-top: 4px;">Create a Gemini API key at aistudio.google.com/api-keys. Stored in Chrome sync storage.</div>
       </div>
       <div class="form-group">
+        <label class="form-label">Backup API Keys (Optional — Separate Projects)</label>
+        <textarea id="input-backup-keys" class="form-textarea" rows="2" placeholder="Optional: 1 key per line from separate Google Cloud projects to rotate automatically on 429 rate limits"></textarea>
+      </div>
+      <div class="form-group">
         <label class="form-label">Model Selection</label>
         <select id="select-model" class="form-select">
           <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (Recommended Daily Driver)</option>
-          <option value="gemini-4-neon">Gemini 4 Neon (Frontier Reasoning)</option>
+          <option value="gemini-4-neon">Gemini 4 Neon (Frontier Reasoning - Paid Tier)</option>
           <option value="gemini-4-carbon">Gemini 4 Carbon (Deep Reasoning)</option>
           <option value="gemini-4-argon">Gemini 4 Argon (Fast Interactive)</option>
           <option value="gemini-3.8-flash">Gemini 3.8 Flash (High Speed & Efficiency)</option>
-          <option value="gemini-3.8-pro">Gemini 3.8 Pro (Complex Multi-Step)</option>
-          <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (Lowest Latency)</option>
+          <option value="gemini-3.6-flash">Gemini 3.6 Flash (Fast Workhorse)</option>
+          <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite (High Throughput)</option>
+          <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite (Ultra-Fast)</option>
+          <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview (Complex Tasks)</option>
           <option value="custom">Custom Model ID...</option>
         </select>
         <input type="text" id="input-custom-model" class="form-input" placeholder="e.g. gemini-4-hydrogen" style="display: none; margin-top: 6px;">
@@ -1409,7 +1421,7 @@
       </div>
       <div class="form-group">
         <label class="form-checkbox-label">
-          <input type="checkbox" id="check-auto-fallback"> Auto-fallback on High Demand (503)
+          <input type="checkbox" id="check-auto-fallback"> Auto-switch models & recover from 429/503 limits
         </label>
       </div>
       <div class="form-group">
@@ -1494,6 +1506,7 @@
   const brainListEl = shadow.getElementById('brain-list');
   const settingsPanel = shadow.getElementById('settings-panel');
   const inputApiKey = shadow.getElementById('input-api-key');
+  const inputBackupKeys = shadow.getElementById('input-backup-keys');
   const settingsKeyStatus = shadow.getElementById('settings-key-status');
   const selectModel = shadow.getElementById('select-model');
   const inputCustomModel = shadow.getElementById('input-custom-model');
@@ -1682,13 +1695,14 @@
   if (isExtensionAlive()) {
     try {
       chrome.storage.sync.get(
-        ['apiKey', 'model', 'systemInstruction', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
+        ['apiKey', 'backupApiKeys', 'model', 'systemInstruction', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
         (res) => {
           if (chrome.runtime.lastError || !res) return;
           config = {
             ...config,
             ...res,
             apiKey: normalizeApiKey(res.apiKey),
+            backupApiKeys: res.backupApiKeys || '',
             model: sanitizeModel(res.model),
             systemInstruction: sanitizeInstruction(res.systemInstruction),
             autoFallback: res.autoFallback !== undefined ? res.autoFallback : true,
@@ -1871,6 +1885,7 @@
   function populateSettingsForm() {
     setSettingsKeyStatus('', '');
     inputApiKey.value = config.apiKey || '';
+    if (inputBackupKeys) inputBackupKeys.value = config.backupApiKeys || '';
     inputInstructions.value = config.systemInstruction || '';
     checkShowFab.checked = config.showFab;
     checkShowSelection.checked = config.showSelectionTooltip;
@@ -1944,7 +1959,15 @@
     }
     chosenModel = sanitizeModel(chosenModel);
 
+    const cleanedBackupKeys = (inputBackupKeys?.value || '')
+      .split(/[\n,;]+/)
+      .map((k) => normalizeApiKey(k))
+      .filter(Boolean)
+      .join('\n');
+    if (inputBackupKeys) inputBackupKeys.value = cleanedBackupKeys;
+
     const baseConfig = {
+      backupApiKeys: cleanedBackupKeys,
       model: chosenModel,
       systemInstruction: sanitizeInstruction(inputInstructions.value.trim()),
       showFab: checkShowFab.checked,
@@ -2119,8 +2142,8 @@
     }
 
     const rawTextLength = text.length;
-    if (text.length > 25000) {
-      text = text.substring(0, 25000) + '\n\n...[Page content truncated for length]';
+    if (text.length > 18000) {
+      text = text.substring(0, 18000) + '\n\n...[Page content condensed to stay within token limits]';
     }
 
     const title = getPageTitle();
@@ -3237,45 +3260,146 @@
     });
   }
 
-  function renderErrorInBubble(modelBubble, errorMessage, userTurn, status = 0) {
+  function buildCompactHistoryForApi(history) {
+    if (!Array.isArray(history) || history.length === 0) return [];
+
+    let lastPageTurnIdx = -1;
+    const userTurnIndices = [];
+    for (let i = 0; i < history.length; i++) {
+      const turn = history[i];
+      if (turn?.role === 'user') {
+        userTurnIndices.push(i);
+        const hasPageCtx = (turn.parts || []).some(
+          (p) => typeof p?.text === 'string' && p.text.startsWith('[Attached Context: ')
+        );
+        if (hasPageCtx) lastPageTurnIdx = i;
+      }
+    }
+    const recentImageThresholdIdx =
+      userTurnIndices.length > 2 ? userTurnIndices[userTurnIndices.length - 2] : -1;
+
+    return history.map((turn, idx) => {
+      if (!turn || turn.role !== 'user' || !Array.isArray(turn.parts)) {
+        return turn;
+      }
+      const compactParts = turn.parts.map((part) => {
+        if (part?.inlineData && idx < recentImageThresholdIdx) {
+          return { text: '[Earlier image omitted to conserve token quota]' };
+        }
+        if (
+          typeof part?.text === 'string' &&
+          idx < lastPageTurnIdx &&
+          part.text.startsWith('[Attached Context: ')
+        ) {
+          const splitMarker = '\n\n[User Request]:\n';
+          const splitAt = part.text.indexOf(splitMarker);
+          if (splitAt > 0) {
+            const headerAndBody = part.text.slice(0, splitAt);
+            const userReq = part.text.slice(splitAt);
+            if (headerAndBody.length > 1400) {
+              const firstLineEnd = headerAndBody.indexOf('\n');
+              const ctxHeader = firstLineEnd > 0 ? headerAndBody.slice(0, firstLineEnd) : '[Attached Context]';
+              const snippet = headerAndBody.slice(firstLineEnd + 1, firstLineEnd + 901).trim();
+              return {
+                text: `${ctxHeader}\n${snippet}\n...[earlier webpage context condensed to conserve token quota]${userReq}`
+              };
+            }
+          }
+        }
+        return part;
+      });
+      return { role: turn.role, parts: compactParts };
+    });
+  }
+
+  function renderErrorInBubble(modelBubble, errorMessage, userTurn, status = 0, retryAfterMs = 0) {
     const isAuthIssue =
       status === 401 ||
       status === 403 ||
       (status === 400 && /api key|oauth|authentication/i.test(errorMessage || '')) ||
       /\(401\)|\(403\)|API key not valid|Missing Gemini API Key/i.test(errorMessage || '');
+    const isRateLimit = status === 429;
 
     const actionsHtml = isAuthIssue
       ? `
           <button class="error-action-btn" data-action="open-settings">⚙️ Check API Key</button>
           <button class="error-action-btn" data-action="retry-current">↻ Retry</button>
         `
-      : `
+      : isRateLimit
+        ? `
+          <button class="error-action-btn" data-action="retry-current">↻ Retry Now</button>
+          <button class="error-action-btn" data-action="retry-lite">⚡ Try Flash-Lite</button>
+          <button class="error-action-btn" data-action="open-settings">🔑 Add Backup Key</button>
+        `
+        : `
           <button class="error-action-btn" data-action="retry-current">↻ Retry</button>
           <button class="error-action-btn" data-action="retry-flash">⚡ Try Gemini 3.8 Flash</button>
           <button class="error-action-btn" data-action="retry-lite">🚀 Try Flash-Lite</button>
         `;
 
+    const autoSeconds = isRateLimit && retryAfterMs > 0 && retryAfterMs <= 60000
+      ? Math.max(1, Math.ceil(retryAfterMs / 1000))
+      : 0;
+
     modelBubble.innerHTML = `
       <div class="error-box">
         <div>⚠️ ${escapeHtml(errorMessage)}</div>
+        ${autoSeconds ? `<div data-role="rate-countdown" style="margin-top: 6px; font-size: 11px; color: #cbd5e1;">⏳ Auto-retrying in ${autoSeconds}s... <button type="button" class="error-action-btn" data-action="cancel-auto-retry" style="margin-left: 6px;">Cancel</button></div>` : ''}
         <div class="error-actions">${actionsHtml}</div>
       </div>
     `;
 
+    let countdownTimer = null;
+    const stopCountdown = () => {
+      if (countdownTimer) {
+        clearInterval(countdownTimer);
+        countdownTimer = null;
+      }
+    };
+
+    if (autoSeconds > 0) {
+      let remaining = autoSeconds;
+      const countdownEl = modelBubble.querySelector('[data-role="rate-countdown"]');
+      countdownTimer = setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          stopCountdown();
+          if (!isStreaming) {
+            streamTurn(userTurn, modelBubble, config.model);
+          }
+        } else if (countdownEl) {
+          countdownEl.innerHTML = `⏳ Auto-retrying in ${remaining}s... <button type="button" class="error-action-btn" data-action="cancel-auto-retry" style="margin-left: 6px;">Cancel</button>`;
+          countdownEl.querySelector('[data-action="cancel-auto-retry"]')?.addEventListener('click', () => {
+            stopCountdown();
+            countdownEl.remove();
+          });
+        }
+      }, 1000);
+      modelBubble.querySelector('[data-action="cancel-auto-retry"]')?.addEventListener('click', () => {
+        stopCountdown();
+        countdownEl?.remove();
+      });
+    }
+
     modelBubble.querySelector('[data-action="open-settings"]')?.addEventListener('click', () => {
+      stopCountdown();
       brainPanel.classList.remove('active');
       populateSettingsForm();
-      setSettingsKeyStatus('error', errorMessage);
+      setSettingsKeyStatus(isAuthIssue ? 'error' : 'info', errorMessage);
       settingsPanel.classList.add('active');
-      inputApiKey.focus();
+      if (isRateLimit && inputBackupKeys) inputBackupKeys.focus();
+      else inputApiKey.focus();
     });
     modelBubble.querySelector('[data-action="retry-current"]')?.addEventListener('click', () => {
+      stopCountdown();
       streamTurn(userTurn, modelBubble, config.model);
     });
     modelBubble.querySelector('[data-action="retry-flash"]')?.addEventListener('click', () => {
+      stopCountdown();
       streamTurn(userTurn, modelBubble, 'gemini-3.8-flash');
     });
     modelBubble.querySelector('[data-action="retry-lite"]')?.addEventListener('click', () => {
+      stopCountdown();
       streamTurn(userTurn, modelBubble, 'gemini-3.5-flash-lite');
     });
   }
@@ -3414,7 +3538,7 @@
         state.finished = true;
         cursor.remove();
         rollbackUserTurn(userTurn);
-        renderErrorInBubble(modelBubble, msg.error, userTurn, msg.status || 0);
+        renderErrorInBubble(modelBubble, msg.error, userTurn, msg.status || 0, msg.retryAfterMs || 0);
         resetStreamingButton();
         activeStreamState = null;
         if (currentPort) {
@@ -3428,11 +3552,12 @@
       currentPort.postMessage({
         type: 'GENERATE',
         apiKey: config.apiKey,
+        backupApiKeys: config.backupApiKeys || '',
         model: modelOverride || config.model,
         systemInstruction: buildEffectiveSystemInstruction(),
         autoFallback: config.autoFallback !== false,
         bypassCooldown: Boolean(modelOverride),
-        contents: conversationHistory
+        contents: buildCompactHistoryForApi(conversationHistory)
       });
     } catch {
       state.finished = true;

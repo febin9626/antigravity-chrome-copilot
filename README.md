@@ -13,7 +13,7 @@ An on-screen AI assistant extension for Google Chrome inspired by the Claude ext
 - **Persistent Brain Memory**: Save durable facts, preferences, and custom instructions across tabs and browser restarts (`chrome.storage.local`). Manage entries in the Brain slide-over panel, use `/remember <fact>`, `/forget <keyword>`, or `/brain`, or ask Antigravity in conversation to remember/forget something (with inline Undo pills).
 - **Deep Active-Tab Reading + Vision Screen Fallback**: Live recursive DOM walker traverses standard pages, open Shadow DOM, same-origin `<iframe>`s, and form/editor inputs; automatically reads the active tab on chat (toggleable via footer pill) and falls back to `chrome.tabs.captureVisibleTab` screen capture for canvas/PDF/image tabs (plus manual 📷 Capture Screen button).
 - **Indian University Textbook Math Typesetting**: Structures math/engineering/physics answers in step-by-step exam style (Given, To Find/Prove, Formula, Steps with `∵`/`∴`/`⇒`, Answer) and renders matrices, determinants, stacked fractions, square roots, subscripts/superscripts, and math symbols visually without raw LaTeX or computer syntax.
-- **Resilient Retry & 503 High-Demand Fallback**: Automatically retries transient API errors (`429`, `500`, `502`, `503`, `504`) and falls back across Gemini models when a flagship model hits temporary high demand, with inline Retry / quick-switch buttons.
+- **Rate-Limit Recovery (`429`) & High-Demand Bypass (`503`)**: Rotates sequentially across healthy Gemini model buckets on `429` without bursting RPM, honors server `Retry-After` delays with bounded auto-wait countdowns, condenses older webpage dumps & images to protect TPM quota, rotates across optional backup project API keys, and races top healthy models cleanly on `503`.
 - **Selection Tooltip ("Ask Antigravity")**: Highlight any text on any page to pop up an instant action tooltip.
 - **Real-Time Streaming Output & Copy**: Streams responses token-by-token via Gemini SSE, ignores internal thought tokens (`part.thought`), and provides per-code-block and full-answer copy buttons.
 - **Reliable `Alt + A` Shortcut**: Wired via both Chrome `commands` and an in-tab capture-phase listener with automatic re-injection into open tabs on reload and graceful `Refresh Tab` recovery.
@@ -23,8 +23,9 @@ An on-screen AI assistant extension for Google Chrome inspired by the Claude ext
   - **Gemini 4 Carbon** (`gemini-4-carbon`): Maximum reasoning depth for intensive analytical tasks.
   - **Gemini 4 Argon** (`gemini-4-argon`): Efficient interactive response loops.
   - **Gemini 3.8 Flash** (`gemini-3.8-flash`): High-speed, high-efficiency workhorse.
-  - **Gemini 3.8 Pro** (`gemini-3.8-pro`): Advanced multi-step reasoning.
-  - **Gemini 3.5 Flash-Lite** (`gemini-3.5-flash-lite`): Lowest latency for instant responses.
+  - **Gemini 3.6 Flash** (`gemini-3.6-flash`): Fast general-purpose model with independent rate-limit quota.
+  - **Gemini 3.5 Flash-Lite** / **3.1 Flash-Lite** (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`): High-throughput, lowest-latency models.
+  - **Gemini 3.1 Pro Preview** (`gemini-3.1-pro-preview`): Advanced multi-step reasoning.
   - **Custom Model ID**: Ability to input any custom or preview model string without modifying code.
 - **Clean Parameter Architecture**: Deprecated parameters (`temperature`, `top_p`, `top_k`) have been removed in accordance with Gemini 4 and 3.8 API specifications, and max output window is configured for 32k+ tokens.
 

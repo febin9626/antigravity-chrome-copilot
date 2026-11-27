@@ -10,38 +10,115 @@ const OUTDATED_MODELS = [
   'gemini-3.7-flash'
 ];
 
+const ALL_TEXT_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-4-argon',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-4-carbon',
+  'gemini-3.1-pro-preview',
+  'gemini-4-neon'
+];
+
 const FALLBACK_CHAINS = {
-  'gemini-4-neon': ['gemini-4-hydrogen', 'gemini-3.8-pro', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'],
-  'gemini-4-carbon': ['gemini-4-hydrogen', 'gemini-3.8-pro', 'gemini-3.8-flash'],
-  'gemini-4-hydrogen': ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-3.5-flash-lite'],
-  'gemini-4-argon': ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
-  'gemini-3.8-pro': ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
-  'gemini-3.8-flash': ['gemini-3.5-flash-lite'],
-  'gemini-3.5-flash-lite': ['gemini-3.8-flash']
+  'gemini-4-neon': ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview'],
+  'gemini-4-carbon': ['gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-4-neon'],
+  'gemini-4-hydrogen': ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-4-argon', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-4-carbon', 'gemini-3.1-pro-preview', 'gemini-4-neon'],
+  'gemini-4-argon': ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-carbon', 'gemini-3-flash-preview', 'gemini-3.1-pro-preview', 'gemini-4-neon'],
+  'gemini-3.8-flash': ['gemini-4-hydrogen', 'gemini-3.6-flash', 'gemini-4-argon', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-4-carbon', 'gemini-3.1-pro-preview'],
+  'gemini-3.6-flash': ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-argon', 'gemini-3-flash-preview'],
+  'gemini-3.5-flash-lite': ['gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3-flash-preview'],
+  'gemini-3.1-flash-lite': ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-4-hydrogen', 'gemini-4-argon'],
+  'gemini-3.1-pro-preview': ['gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
 };
+
+function getFallbackChain(primaryModel) {
+  const ordered = FALLBACK_CHAINS[primaryModel] || ALL_TEXT_MODELS;
+  const seen = new Set([primaryModel]);
+  const result = [];
+  for (const m of [...ordered, ...ALL_TEXT_MODELS]) {
+    if (!seen.has(m)) {
+      seen.add(m);
+      result.push(m);
+    }
+  }
+  return result;
+}
 
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 const FALLBACK_STATUSES = new Set([429, 500, 502, 503, 504, 404]);
 
-// Fast-bypass cache: avoids re-hitting overloaded/unavailable models on every turn
+// Fast-bypass cache: tracks unhealthy (keyId::model) pairs cleanly without storing raw keys
 const unhealthyModelUntil = new Map();
 const preferredFallbackByPrimary = new Map();
 const COOLDOWN_OVERLOAD_MS = 2 * 60 * 1000;
+const COOLDOWN_RATE_LIMIT_MS = 65 * 1000;
+const COOLDOWN_DAILY_MS = 5 * 60 * 1000;
 const COOLDOWN_NOT_FOUND_MS = 10 * 60 * 1000;
 
-function isModelInCooldown(modelName) {
-  const until = unhealthyModelUntil.get(modelName);
-  if (!until) return false;
-  if (Date.now() >= until) {
-    unhealthyModelUntil.delete(modelName);
-    return false;
+function getKeyId(apiKey) {
+  let h = 2166136261;
+  const s = String(apiKey || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  return true;
+  return `k_${(h >>> 0).toString(16)}`;
 }
 
-function markModelUnhealthy(modelName, status) {
-  const duration = status === 404 ? COOLDOWN_NOT_FOUND_MS : COOLDOWN_OVERLOAD_MS;
-  unhealthyModelUntil.set(modelName, Date.now() + duration);
+function getCooldownRemaining(keyId, modelName) {
+  const cacheKey = `${keyId}::${modelName}`;
+  const until = unhealthyModelUntil.get(cacheKey);
+  if (!until) return 0;
+  const remaining = until - Date.now();
+  if (remaining <= 0) {
+    unhealthyModelUntil.delete(cacheKey);
+    return 0;
+  }
+  return remaining;
+}
+
+function isModelInCooldown(keyIdOrModel, maybeModel) {
+  const keyId = maybeModel ? keyIdOrModel : 'default';
+  const modelName = maybeModel || keyIdOrModel;
+  return getCooldownRemaining(keyId, modelName) > 0;
+}
+
+function isDailyQuotaMessage(detail = '', reason = '') {
+  const combined = `${reason} ${detail}`.toLowerCase();
+  return /\b(per[_\s-]?day|daily|rpd|requestsperday|tpd)\b/.test(combined);
+}
+
+function isModelTierOrMissingError(status, detail = '', reason = '') {
+  if (status === 404 || reason === 'model_not_found') return true;
+  if ((status === 400 || status === 403) && /not supported|not enabled|free tier|paid tier|model .* not found/i.test(detail)) {
+    return true;
+  }
+  return false;
+}
+
+function isFallbackableError(err) {
+  if (!err) return false;
+  return FALLBACK_STATUSES.has(err.status) || isModelTierOrMissingError(err.status, err.detail || err.message, err.reason);
+}
+
+function markModelUnhealthy(keyId, modelName, status, detail = '', retryMs = null) {
+  let duration = COOLDOWN_OVERLOAD_MS;
+  if (status === 404 || isModelTierOrMissingError(status, detail)) {
+    duration = COOLDOWN_NOT_FOUND_MS;
+  } else if (status === 429) {
+    if (isDailyQuotaMessage(detail)) {
+      duration = COOLDOWN_DAILY_MS;
+    } else if (Number.isFinite(retryMs) && retryMs > 0) {
+      duration = Math.min(Math.max(retryMs, 100), 120 * 1000);
+    } else {
+      duration = COOLDOWN_RATE_LIMIT_MS;
+    }
+  }
+  unhealthyModelUntil.set(`${keyId}::${modelName}`, Date.now() + duration);
 }
 
 const LEGACY_SYSTEM_INSTRUCTION =
@@ -56,6 +133,9 @@ const DEFAULT_SYSTEM_INSTRUCTION =
 function sanitizeModel(model) {
   if (!model || OUTDATED_MODELS.includes(model)) {
     return 'gemini-4-hydrogen';
+  }
+  if (model === 'gemini-3.8-pro') {
+    return 'gemini-4-argon';
   }
   return model;
 }
@@ -92,23 +172,68 @@ function validateApiKeyFormat(cleanKey) {
   return null;
 }
 
+function parseBackupApiKeys(rawBackup, primaryCleanKey) {
+  if (!rawBackup) return [];
+  const items = Array.isArray(rawBackup) ? rawBackup : String(rawBackup).split(/[\n,;]+/);
+  const seen = new Set(primaryCleanKey ? [primaryCleanKey] : []);
+  const out = [];
+  for (const item of items) {
+    const clean = normalizeApiKey(item);
+    if (clean && !seen.has(clean) && !validateApiKeyFormat(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function parseRetryDelayMs(response, detail = '', detailsArray = null) {
+  const headerVal = response?.headers?.get?.('retry-after');
+  if (headerVal) {
+    if (/^\d+(?:\.\d+)?$/.test(headerVal.trim())) {
+      return Math.round(Number(headerVal.trim()) * 1000);
+    }
+    const parsedDate = Date.parse(headerVal);
+    if (Number.isFinite(parsedDate)) {
+      return Math.max(0, parsedDate - Date.now());
+    }
+  }
+  if (Array.isArray(detailsArray)) {
+    const retryInfo = detailsArray.find((d) => d?.retryDelay);
+    if (retryInfo?.retryDelay) {
+      const m = /^(\d+(?:\.\d+)?)s$/i.exec(String(retryInfo.retryDelay).trim());
+      if (m) return Math.round(Number(m[1]) * 1000);
+    }
+  }
+  const msgMatch = /(?:retry|try again)\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s|m)\b/i.exec(detail || '');
+  if (msgMatch) {
+    const val = Number(msgMatch[1]);
+    const unit = msgMatch[2].toLowerCase();
+    if (unit === 'ms') return Math.round(val);
+    if (unit === 'm') return Math.round(val * 60 * 1000);
+    return Math.round(val * 1000);
+  }
+  return null;
+}
+
 async function parseGeminiError(response) {
   let detail = response.statusText || '';
   let reason = '';
+  let detailsArray = null;
   try {
     const body = await response.json();
     const err = Array.isArray(body) ? body[0]?.error : body?.error;
     if (err) {
       detail = err.message || detail;
-      const errInfo = Array.isArray(err.details)
-        ? err.details.find((d) => d?.reason)
-        : null;
+      detailsArray = Array.isArray(err.details) ? err.details : null;
+      const errInfo = detailsArray ? detailsArray.find((d) => d?.reason) : null;
       reason = errInfo?.reason || err.status || '';
     }
   } catch {
     // Ignore non-JSON error body
   }
-  return { detail, reason };
+  const retryMs = parseRetryDelayMs(response, detail, detailsArray);
+  return { detail, reason, retryMs };
 }
 
 function formatGeminiError(status, detail, reason = '') {
@@ -118,6 +243,9 @@ function formatGeminiError(status, detail, reason = '') {
   }
   if (status === 400 && reason === 'API_KEY_INVALID') {
     return `${base} — Double-check the full key from Google AI Studio with no extra text or quotes.`;
+  }
+  if (status === 429) {
+    return `${base} — All available Gemini models on your configured API key(s)/project exhausted their server quota (RPM/TPM/RPD). Wait briefly, add backup project API keys in Settings, or link Cloud billing for higher Tier 1+ limits.`;
   }
   return base;
 }
@@ -191,11 +319,12 @@ function safePost(port, payload) {
 chrome.runtime.onInstalled.addListener(() => {
   // Initialize default configuration
   chrome.storage.sync.get(
-    ['apiKey', 'model', 'systemInstruction', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
+    ['apiKey', 'backupApiKeys', 'model', 'systemInstruction', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
     (res) => {
       if (chrome.runtime.lastError || !res) return;
       const defaults = {
         apiKey: normalizeApiKey(res.apiKey),
+        backupApiKeys: res.backupApiKeys || '',
         model: sanitizeModel(res.model),
         systemInstruction: sanitizeInstruction(res.systemInstruction),
         showFab: res.showFab !== undefined ? res.showFab : true,
@@ -354,18 +483,22 @@ async function attemptModelStream({ apiKey, modelName, requestBody, signal, port
       return { ok: true, response };
     }
 
-    const { detail, reason } = await parseGeminiError(response);
+    const { detail, reason, retryMs } = await parseGeminiError(response);
     lastError = {
       status: response.status,
       reason,
+      detail,
+      retryMs,
       message: formatGeminiError(response.status, detail, reason)
     };
 
     if (RETRYABLE_STATUSES.has(response.status) && attempt < maxAttempts) {
-      const delayMs = attempt === 1 ? 800 : 1800;
+      const delayMs = response.status === 429 && retryMs && retryMs <= 8000
+        ? retryMs
+        : (attempt === 1 ? 800 : 1800);
       safePost(port, {
         type: 'STATUS',
-        text: `High demand on ${modelName} (${response.status}) — retrying (${attempt}/${maxAttempts - 1})...`
+        text: `${response.status === 429 ? 'Rate limit' : 'High demand'} on ${modelName} (${response.status}) — retrying (${attempt}/${maxAttempts - 1})...`
       });
       await sleepWithAbort(delayMs, signal);
       continue;
@@ -377,7 +510,41 @@ async function attemptModelStream({ apiKey, modelName, requestBody, signal, port
   return { ok: false, error: lastError };
 }
 
-async function raceFallbackModels({ apiKey, models, requestBody, parentSignal }) {
+// Sequential fallback used on 429 rate-limits so we never burst RPM across 8 models at once
+async function trySequentialFallbackModels({ apiKey, keyId, models, requestBody, parentSignal, port }) {
+  let lastErr = null;
+  for (const modelName of models) {
+    if (parentSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    safePost(port, {
+      type: 'STATUS',
+      text: `Switching to ${modelName}...`
+    });
+    const res = await attemptModelStream({
+      apiKey,
+      modelName,
+      requestBody,
+      signal: parentSignal,
+      port,
+      maxAttempts: 1
+    });
+    if (res.ok) {
+      unhealthyModelUntil.delete(`${keyId}::${modelName}`);
+      return { ok: true, modelName, response: res.response };
+    }
+    lastErr = res.error;
+    if (isFallbackableError(res.error)) {
+      markModelUnhealthy(keyId, modelName, res.error.status, res.error.detail || res.error.message, res.error.retryMs);
+      continue;
+    }
+    // Auth errors (401/403 API key invalid) apply to the whole key — stop trying other models on this key
+    return { ok: false, error: lastErr, fatalForKey: true };
+  }
+  return { ok: false, error: lastErr };
+}
+
+async function raceFallbackModels({ apiKey, keyId, models, requestBody, parentSignal }) {
   if (!models || models.length === 0) {
     return { ok: false, error: { status: 503, message: 'All models are currently busy.' } };
   }
@@ -407,14 +574,16 @@ async function raceFallbackModels({ apiKey, models, requestBody, parentSignal })
         return { modelName, response, controller: childController };
       }
 
-      const { detail, reason } = await parseGeminiError(response);
+      const { detail, reason, retryMs } = await parseGeminiError(response);
       const errObj = {
         status: response.status,
         reason,
+        detail,
+        retryMs,
         message: formatGeminiError(response.status, detail, reason)
       };
-      if (FALLBACK_STATUSES.has(response.status)) {
-        markModelUnhealthy(modelName, response.status);
+      if (isFallbackableError(errObj)) {
+        markModelUnhealthy(keyId, modelName, response.status, detail, retryMs);
       }
       lastErr = errObj;
       throw errObj;
@@ -426,6 +595,7 @@ async function raceFallbackModels({ apiKey, models, requestBody, parentSignal })
         try { c.abort(); } catch {}
       }
     }
+    unhealthyModelUntil.delete(`${keyId}::${winner.modelName}`);
     return { ok: true, modelName: winner.modelName, response: winner.response };
   } catch (err) {
     parentSignal?.removeEventListener('abort', onParentAbort);
@@ -438,6 +608,123 @@ async function raceFallbackModels({ apiKey, models, requestBody, parentSignal })
       error: firstErr || { status: 503, message: 'All models are currently experiencing high demand.' }
     };
   }
+}
+
+async function acquireStreamForKey({ apiKey, primaryModel, fallbackCandidates, requestBody, signal, port, useFallback, bypassCooldown }) {
+  const keyId = getKeyId(apiKey);
+  if (bypassCooldown) {
+    unhealthyModelUntil.delete(`${keyId}::${primaryModel}`);
+  }
+
+  let activeResponse = null;
+  let usedModel = primaryModel;
+  let finalError = null;
+  let shouldTryFallback = false;
+
+  if (useFallback && !bypassCooldown && getCooldownRemaining(keyId, primaryModel) > 0) {
+    shouldTryFallback = true;
+  } else {
+    const result = await attemptModelStream({
+      apiKey,
+      modelName: primaryModel,
+      requestBody,
+      signal,
+      port,
+      maxAttempts: useFallback ? 1 : 2
+    });
+    if (result.ok) {
+      unhealthyModelUntil.delete(`${keyId}::${primaryModel}`);
+      preferredFallbackByPrimary.delete(`${keyId}::${primaryModel}`);
+      return { ok: true, modelName: primaryModel, response: result.response, keyId };
+    }
+    finalError = result.error;
+    if (!useFallback || !isFallbackableError(finalError)) {
+      return { ok: false, error: finalError };
+    }
+    markModelUnhealthy(keyId, primaryModel, finalError.status, finalError.detail || finalError.message, finalError.retryMs);
+    shouldTryFallback = true;
+  }
+
+  if (shouldTryFallback) {
+    const prefKey = `${keyId}::${primaryModel}`;
+    const preferred = preferredFallbackByPrimary.get(prefKey);
+    if (preferred && getCooldownRemaining(keyId, preferred) === 0) {
+      const prefResult = await attemptModelStream({
+        apiKey,
+        modelName: preferred,
+        requestBody,
+        signal,
+        port,
+        maxAttempts: 1
+      });
+      if (prefResult.ok) {
+        unhealthyModelUntil.delete(`${keyId}::${preferred}`);
+        return { ok: true, modelName: preferred, response: prefResult.response, keyId };
+      }
+      finalError = prefResult.error;
+      if (!isFallbackableError(finalError)) {
+        return { ok: false, error: finalError };
+      }
+      markModelUnhealthy(keyId, preferred, finalError.status, finalError.detail || finalError.message, finalError.retryMs);
+    }
+
+    const healthyPool = fallbackCandidates.filter((m) => m !== preferred && getCooldownRemaining(keyId, m) === 0);
+    const pool = healthyPool.length > 0 ? healthyPool : fallbackCandidates;
+
+    if (finalError?.status === 429) {
+      // Rate limit: walk sequentially so we don't multiply RPM/TPM bursts across models
+      const seqResult = await trySequentialFallbackModels({
+        apiKey,
+        keyId,
+        models: pool,
+        requestBody,
+        parentSignal: signal,
+        port
+      });
+      if (seqResult.ok) {
+        return { ok: true, modelName: seqResult.modelName, response: seqResult.response, keyId };
+      }
+      finalError = seqResult.error || finalError;
+    } else {
+      // Overload (503/504/404): fast parallel race on top 3 candidates, then sequential remainder
+      const raceSlice = pool.slice(0, 3);
+      const tailSlice = pool.slice(3);
+
+      safePost(port, {
+        type: 'STATUS',
+        text: `Fast-switching from ${primaryModel}...`
+      });
+
+      const raceResult = await raceFallbackModels({
+        apiKey,
+        keyId,
+        models: raceSlice,
+        requestBody,
+        parentSignal: signal
+      });
+      if (raceResult.ok) {
+        return { ok: true, modelName: raceResult.modelName, response: raceResult.response, keyId };
+      }
+      finalError = raceResult.error || finalError;
+
+      if (tailSlice.length > 0 && isFallbackableError(finalError)) {
+        const tailResult = await trySequentialFallbackModels({
+          apiKey,
+          keyId,
+          models: tailSlice,
+          requestBody,
+          parentSignal: signal,
+          port
+        });
+        if (tailResult.ok) {
+          return { ok: true, modelName: tailResult.modelName, response: tailResult.response, keyId };
+        }
+        finalError = tailResult.error || finalError;
+      }
+    }
+  }
+
+  return { ok: false, error: finalError };
 }
 
 // Stream handler for Gemini API calls from content scripts
@@ -455,7 +742,7 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener(async (msg) => {
     if (msg.type !== 'GENERATE') return;
 
-    const { apiKey, model, contents, systemInstruction, autoFallback, bypassCooldown } = msg;
+    const { apiKey, backupApiKeys, model, contents, systemInstruction, autoFallback, bypassCooldown } = msg;
     const cleanKey = normalizeApiKey(apiKey);
     const keyFormatError = validateApiKeyFormat(cleanKey);
 
@@ -470,14 +757,9 @@ chrome.runtime.onConnect.addListener((port) => {
 
     try {
       const primaryModel = sanitizeModel(model);
-      if (bypassCooldown) {
-        unhealthyModelUntil.delete(primaryModel);
-      }
       const useFallback = autoFallback !== false;
-
-      const fallbackCandidates = (
-        FALLBACK_CHAINS[primaryModel] || ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
-      ).filter((m) => m !== primaryModel);
+      const fallbackCandidates = getFallbackChain(primaryModel);
+      const keyPool = [cleanKey, ...parseBackupApiKeys(backupApiKeys, cleanKey)];
 
       const requestBody = {
         contents: contents || [],
@@ -495,79 +777,77 @@ chrome.runtime.onConnect.addListener((port) => {
 
       let activeResponse = null;
       let usedModel = primaryModel;
+      let usedKeyId = getKeyId(cleanKey);
       let finalError = null;
-      let shouldTryFallback = false;
 
-      if (useFallback && !bypassCooldown && isModelInCooldown(primaryModel)) {
-        // Primary recently returned 503/404: bypass it immediately without wasting a round-trip
-        shouldTryFallback = true;
-      } else {
-        const result = await attemptModelStream({
-          apiKey: cleanKey,
-          modelName: primaryModel,
+      for (let kIdx = 0; kIdx < keyPool.length; kIdx++) {
+        const keyCandidate = keyPool[kIdx];
+        if (kIdx > 0) {
+          safePost(port, {
+            type: 'STATUS',
+            text: `Quota reached on primary key — trying backup key #${kIdx + 1}...`
+          });
+        }
+        const res = await acquireStreamForKey({
+          apiKey: keyCandidate,
+          primaryModel,
+          fallbackCandidates,
           requestBody,
           signal: abortController.signal,
           port,
-          maxAttempts: useFallback ? 1 : 2
+          useFallback,
+          bypassCooldown: kIdx === 0 && Boolean(bypassCooldown)
         });
-
-        if (result.ok) {
-          activeResponse = result.response;
-          usedModel = primaryModel;
-          unhealthyModelUntil.delete(primaryModel);
-          preferredFallbackByPrimary.delete(primaryModel);
-        } else {
-          finalError = result.error;
-          if (useFallback && FALLBACK_STATUSES.has(result.error?.status)) {
-            markModelUnhealthy(primaryModel, result.error.status);
-            shouldTryFallback = true;
-          }
+        if (res.ok) {
+          activeResponse = res.response;
+          usedModel = res.modelName;
+          usedKeyId = res.keyId;
+          break;
         }
+        finalError = res.error || finalError;
       }
 
-      if (!activeResponse && shouldTryFallback) {
-        const preferred = preferredFallbackByPrimary.get(primaryModel);
-        if (preferred && !isModelInCooldown(preferred)) {
-          const prefResult = await attemptModelStream({
-            apiKey: cleanKey,
-            modelName: preferred,
-            requestBody,
-            signal: abortController.signal,
-            port,
-            maxAttempts: 1
-          });
-          if (prefResult.ok) {
-            activeResponse = prefResult.response;
-            usedModel = preferred;
-          } else {
-            finalError = prefResult.error;
-            if (FALLBACK_STATUSES.has(prefResult.error?.status)) {
-              markModelUnhealthy(preferred, prefResult.error.status);
-            }
-          }
+      // Bounded automatic wait-and-retry recovery on transient 429/503 spikes when no model succeeded
+      const recoveryModels = [primaryModel, ...fallbackCandidates];
+      for (let cycle = 1; !activeResponse && cycle <= 2; cycle++) {
+        if (!RETRYABLE_STATUSES.has(finalError?.status) || isDailyQuotaMessage(finalError?.detail || finalError?.message, finalError?.reason)) {
+          break;
         }
+        const serverHintMs = Number.isFinite(finalError?.retryMs) ? finalError.retryMs : null;
+        if (serverHintMs !== null && serverHintMs > 20000) {
+          break;
+        }
+        const waitMs = serverHintMs !== null
+          ? Math.min(Math.max(serverHintMs, 50), 15000)
+          : (cycle === 1 ? 3500 : 7500);
+        const waitSecs = Math.max(1, Math.ceil(waitMs / 1000));
 
-        if (!activeResponse) {
-          const healthyPool = fallbackCandidates.filter((m) => m !== preferred && !isModelInCooldown(m));
-          const racePool = healthyPool.length > 0 ? healthyPool : fallbackCandidates;
+        safePost(port, {
+          type: 'STATUS',
+          text: `Rate limit burst — retrying automatically in ${waitSecs}s (${cycle}/2)...`
+        });
+        await sleepWithAbort(waitMs, abortController.signal);
 
-          safePost(port, {
-            type: 'STATUS',
-            text: `Fast-switching from ${primaryModel}...`
-          });
-
-          const raceResult = await raceFallbackModels({
-            apiKey: cleanKey,
-            models: racePool,
+        // Retry with highest-availability fast models (or primary only if auto-fallback disabled)
+        const uniqueRetry = useFallback
+          ? Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen', ...recoveryModels])).slice(0, 5)
+          : [primaryModel];
+        for (const keyCandidate of keyPool) {
+          const seqRetry = await trySequentialFallbackModels({
+            apiKey: keyCandidate,
+            keyId: getKeyId(keyCandidate),
+            models: uniqueRetry,
             requestBody,
-            parentSignal: abortController.signal
+            parentSignal: abortController.signal,
+            port
           });
-          if (raceResult.ok) {
-            activeResponse = raceResult.response;
-            usedModel = raceResult.modelName;
-          } else {
-            finalError = raceResult.error || finalError;
+          if (seqRetry.ok) {
+            activeResponse = seqRetry.response;
+            usedModel = seqRetry.modelName;
+            usedKeyId = getKeyId(keyCandidate);
+            break;
           }
+          finalError = seqRetry.error || finalError;
         }
       }
 
@@ -575,13 +855,14 @@ chrome.runtime.onConnect.addListener((port) => {
         safePost(port, {
           type: 'ERROR',
           status: finalError?.status || 500,
+          retryAfterMs: Number.isFinite(finalError?.retryMs) ? finalError.retryMs : 0,
           error: finalError?.message || 'Unable to reach Gemini API right now.'
         });
         return;
       }
 
       if (usedModel !== primaryModel) {
-        preferredFallbackByPrimary.set(primaryModel, usedModel);
+        preferredFallbackByPrimary.set(`${usedKeyId}::${primaryModel}`, usedModel);
         safePost(port, {
           type: 'FALLBACK_USED',
           fromModel: primaryModel,
