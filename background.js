@@ -252,19 +252,18 @@ function formatGeminiError(status, detail, reason = '') {
 }
 
 // ============================================================================
-// AUTH0 OAUTH 2.0 / OIDC PKCE AUTHENTICATION & 5-PROTOCOL CRYPTOGRAPHIC VAULT
-// Tokens and API keys never touch content scripts, sync storage, or UI fields.
+// GMAIL AUTHENTICATION & 5-PROTOCOL CRYPTOGRAPHIC KEY VAULT
+// Keys, sessions, and Brain memories never touch content scripts or sync storage.
 // Lock 1: Write-only memory scrub & sync purge (no display, no sync plaintext)
 // Lock 2: Non-extractable AES-256-GCM Master CryptoKey stored in IndexedDB
-// Lock 3: PBKDF2-SHA256 (120k iter) identity derivation bound to Auth0 user (sub)
+// Lock 3: PBKDF2-SHA256 (120k iter) identity derivation bound to Gmail account
 // Lock 4: Dual-layer AES-256-GCM authenticated encryption with AAD binding
-// Lock 5: Constant-time HMAC-SHA256 seal + JWKS RS256 Auth0 Session Gate
+// Lock 5: Constant-time HMAC-SHA256 seal + Active Gmail Session Gate
 // ============================================================================
 
-const AUTH0_CONFIG_KEY = 'antigravityAuth0Config';
-const AUTH0_SESSION_KEY = 'antigravityAuth0SessionCipher';
+const GMAIL_SESSION_KEY = 'antigravityGmailSessionCipher';
+const GMAIL_FALLBACK_CRED_KEY = 'antigravityGmailFallbackCred';
 const BRAIN_VAULT_PREFIX = 'antigravityBrainVault_';
-const DEFAULT_AUTH0_SCOPE = 'openid profile email offline_access';
 
 const VAULT_META_KEY = 'antigravityVaultMeta';
 const VAULT_CIPHER_KEY = 'antigravityVaultCipher';
@@ -272,9 +271,6 @@ const VAULT_IDB_NAME = 'antigravity_security_vault_v1';
 const VAULT_IDB_STORE = 'master_keys';
 const VAULT_IDB_RECORD = 'device_master_key';
 const VAULT_PBKDF2_ITERATIONS = 120000;
-
-const auth0JwksCache = new Map();
-let auth0ForcePromptLogin = false;
 
 function redactSecrets(text) {
   return String(text || '')
@@ -302,23 +298,6 @@ function base64ToBytes(b64) {
   return out;
 }
 
-function base64UrlEncode(bytes) {
-  return bytesToBase64(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
-}
-
-function base64UrlDecodeBytes(b64u) {
-  const clean = String(b64u || '').replace(/-/g, '+').replace(/_/g, '/');
-  const padLen = (4 - (clean.length % 4)) % 4;
-  return base64ToBytes(clean + '='.repeat(padLen));
-}
-
-function base64UrlDecodeJson(b64u) {
-  return JSON.parse(new TextDecoder().decode(base64UrlDecodeBytes(b64u)));
-}
-
 function constantTimeEqual(a, b) {
   if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || a.length !== b.length) {
     return false;
@@ -328,11 +307,6 @@ function constantTimeEqual(a, b) {
     diff |= a[i] ^ b[i];
   }
   return diff === 0;
-}
-
-function constantTimeStringEqual(a, b) {
-  const enc = new TextEncoder();
-  return constantTimeEqual(enc.encode(String(a || '')), enc.encode(String(b || '')));
 }
 
 function storageGet(area, keys) {
@@ -442,204 +416,94 @@ async function clearDeviceMasterKey() {
   }
 }
 
-function normalizeAuth0Domain(rawDomain) {
-  let d = String(rawDomain || '').trim().replace(/^https?:\/\//i, '');
-  d = d.split(/[/?#]/)[0].replace(/\/+$/, '').toLowerCase();
-  return d;
+function getChromeGmailIdentity() {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome.identity?.getProfileUserInfo) {
+        resolve({ email: '', id: '' });
+        return;
+      }
+      chrome.identity.getProfileUserInfo({ accountStatus: 'ANY' }, (info) => {
+        if (chrome.runtime?.lastError || !info) {
+          resolve({ email: '', id: '' });
+        } else {
+          resolve({
+            email: (info.email || '').trim(),
+            id: (info.id || '').trim()
+          });
+        }
+      });
+    } catch {
+      resolve({ email: '', id: '' });
+    }
+  });
 }
 
-function normalizeAuth0Scope(rawScope) {
-  const tokens = String(rawScope || '')
-    .split(/\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const merged = new Set(['openid', 'profile', 'email', ...tokens]);
-  if (!String(rawScope || '').trim()) {
-    merged.add('offline_access');
-  }
-  return Array.from(merged).join(' ');
+async function computeSha256Hex(text) {
+  const hashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text)));
+  return Array.from(new Uint8Array(hashBuf), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function validateAuth0ConfigInput(input = {}) {
-  const domain = normalizeAuth0Domain(input.domain);
-  const clientId = String(input.clientId || '').trim();
-  const audience = String(input.audience || '').trim();
-  const scope = normalizeAuth0Scope(input.scope);
-
-  if (!domain) {
-    return { ok: false, error: 'Enter your Auth0 Tenant Domain (e.g. your-tenant.us.auth0.com).' };
-  }
-  if (!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/.test(domain)) {
-    return { ok: false, error: 'Invalid Auth0 domain format. Use hostname only without https:// (e.g. dev-xyz.us.auth0.com).' };
-  }
-  if (!clientId) {
-    return { ok: false, error: 'Enter your Auth0 Application Client ID.' };
-  }
-  if (!/^[A-Za-z0-9_-]{8,128}$/.test(clientId)) {
-    return { ok: false, error: 'Invalid Auth0 Client ID format. Copy the exact Client ID from Auth0 Dashboard.' };
-  }
-  if (audience && /\s/.test(audience)) {
-    return { ok: false, error: 'Auth0 API Audience cannot contain spaces.' };
-  }
-
-  return {
-    ok: true,
-    config: { domain, clientId, audience, scope }
-  };
-}
-
-function getAuth0RedirectUris() {
-  if (typeof chrome !== 'undefined' && typeof chrome.identity?.getRedirectURL === 'function') {
-    return {
-      callbackUrl: chrome.identity.getRedirectURL('callback'),
-      logoutUrl: chrome.identity.getRedirectURL('logout')
-    };
-  }
-  const extId = chrome.runtime?.id || 'antigravity-local';
-  return {
-    callbackUrl: `https://${extId}.chromiumapp.org/callback`,
-    logoutUrl: `https://${extId}.chromiumapp.org/logout`
-  };
-}
-
-function parseJwt(token) {
-  const parts = String(token || '').trim().split('.');
-  if (parts.length !== 3) {
-    throw new Error('Malformed JWT returned by Auth0.');
-  }
-  return {
-    header: base64UrlDecodeJson(parts[0]),
-    payload: base64UrlDecodeJson(parts[1]),
-    signingInputBytes: new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
-    signatureBytes: base64UrlDecodeBytes(parts[2])
-  };
-}
-
-async function fetchAuth0Jwks(domain, forceRefresh = false) {
-  const cached = auth0JwksCache.get(domain);
-  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 60 * 60 * 1000) {
-    return cached.keys;
-  }
-  const res = await fetch(`https://${domain}/.well-known/jwks.json`, { method: 'GET' });
-  if (!res.ok) {
-    throw new Error(`Failed to fetch Auth0 signing keys (JWKS HTTP ${res.status}).`);
-  }
-  const body = await res.json();
-  const keys = Array.isArray(body?.keys) ? body.keys : [];
-  if (keys.length === 0) {
-    throw new Error('Auth0 JWKS endpoint returned no signing keys.');
-  }
-  auth0JwksCache.set(domain, { keys, fetchedAt: Date.now() });
-  return keys;
-}
-
-async function verifyAuth0IdToken({ idToken, domain, clientId, expectedNonce = null }) {
-  const parsed = parseJwt(idToken);
-  const { header, payload, signingInputBytes, signatureBytes } = parsed;
-
-  if (header?.alg !== 'RS256' || !header?.kid) {
-    throw new Error(`Unsupported Auth0 ID token signing algorithm (${header?.alg || 'none'}). RS256 required.`);
-  }
-
-  let keys = await fetchAuth0Jwks(domain, false);
-  let jwk = keys.find((k) => k.kid === header.kid && k.kty === 'RSA');
-  if (!jwk) {
-    keys = await fetchAuth0Jwks(domain, true);
-    jwk = keys.find((k) => k.kid === header.kid && k.kty === 'RSA');
-  }
-  if (!jwk || !jwk.n || !jwk.e) {
-    throw new Error('Matching Auth0 public signing key (kid) was not found in JWKS.');
-  }
-
-  const publicKey = await crypto.subtle.importKey(
-    'jwk',
-    { kty: 'RSA', n: jwk.n, e: jwk.e, alg: 'RS256', ext: true },
-    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+async function deriveGmailPinHash(emailLower, pin, saltBytes) {
+  const material = `${chrome.runtime?.id || 'antigravity-local'}::${emailLower}::${pin}`;
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(material),
+    'PBKDF2',
     false,
-    ['verify']
+    ['deriveBits']
   );
-
-  const signatureOk = await crypto.subtle.verify(
-    'RSASSA-PKCS1-v1_5',
-    publicKey,
-    signatureBytes,
-    signingInputBytes
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: saltBytes, iterations: VAULT_PBKDF2_ITERATIONS, hash: 'SHA-256' },
+    baseKey,
+    256
   );
-  if (!signatureOk) {
-    throw new Error('Auth0 ID token cryptographic signature verification failed.');
-  }
-
-  const expectedIssuer = `https://${domain}/`;
-  if (payload?.iss !== expectedIssuer) {
-    throw new Error(`Invalid Auth0 token issuer: expected ${expectedIssuer}.`);
-  }
-
-  const audOk = Array.isArray(payload?.aud)
-    ? payload.aud.includes(clientId) && (!payload.azp || payload.azp === clientId)
-    : payload?.aud === clientId;
-  if (!audOk) {
-    throw new Error('Invalid Auth0 token audience (client_id mismatch).');
-  }
-
-  if (typeof payload?.sub !== 'string' || !payload.sub.trim()) {
-    throw new Error('Auth0 ID token is missing required subject (sub) claim.');
-  }
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (typeof payload?.exp !== 'number' || payload.exp + 60 <= nowSec) {
-    throw new Error('Auth0 ID token has expired.');
-  }
-
-  if (expectedNonce !== null && !constantTimeStringEqual(payload?.nonce || '', expectedNonce)) {
-    throw new Error('Auth0 ID token nonce mismatch — potential replay blocked.');
-  }
-
-  return payload;
+  return new Uint8Array(bits);
 }
 
-function buildAuth0SessionAad(domain, sub) {
+function buildGmailSessionAad(mode, id, emailLower) {
   const extId = chrome.runtime?.id || 'antigravity-local';
-  return new TextEncoder().encode(`AGY-AUTH0-SESSION-V1|${extId}|${domain}|${sub}`);
+  return new TextEncoder().encode(`AGY-GMAIL-SESSION-V1|${extId}|${mode}|${id}|${emailLower}`);
 }
 
-async function sealAuth0Session(sessionPayload) {
+async function sealGmailSession(sessionPayload) {
   const masterKey = await getOrCreateDeviceMasterKey(true);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const aad = buildAuth0SessionAad(sessionPayload.domain, sessionPayload.user.sub);
+  const id = sessionPayload.user.id;
+  const emailLower = (sessionPayload.user.email || '').toLowerCase();
+  const aad = buildGmailSessionAad(sessionPayload.mode, id, emailLower);
   const plainBytes = new TextEncoder().encode(JSON.stringify(sessionPayload));
   const ctBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, masterKey, plainBytes);
   const envelope = {
     v: 1,
-    domain: sessionPayload.domain,
-    sub: sessionPayload.user.sub,
+    mode: sessionPayload.mode,
+    id,
+    email: emailLower,
     iv: bytesToBase64(iv),
     ct: bytesToBase64(new Uint8Array(ctBuf)),
     updatedAt: Date.now()
   };
-  await storageSet('local', { [AUTH0_SESSION_KEY]: envelope });
+  await storageSet('local', { [GMAIL_SESSION_KEY]: envelope });
   return envelope;
 }
 
-async function unsealAuth0Session(cfg) {
-  const data = await storageGet('local', [AUTH0_SESSION_KEY]);
-  const envelope = data[AUTH0_SESSION_KEY];
-  if (!envelope || !envelope.ct || !envelope.iv || !envelope.sub || !envelope.domain) {
-    return null;
-  }
-  if (cfg && envelope.domain !== cfg.domain) {
+async function unsealGmailSession() {
+  const data = await storageGet('local', [GMAIL_SESSION_KEY]);
+  const envelope = data[GMAIL_SESSION_KEY];
+  if (!envelope || !envelope.ct || !envelope.iv || !envelope.id || !envelope.mode) {
     return null;
   }
   try {
     const masterKey = await getOrCreateDeviceMasterKey(false);
     if (!masterKey) return null;
-    const aad = buildAuth0SessionAad(envelope.domain, envelope.sub);
+    const aad = buildGmailSessionAad(envelope.mode, envelope.id, (envelope.email || '').toLowerCase());
     const plainBuf = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: base64ToBytes(envelope.iv), additionalData: aad },
       masterKey,
       base64ToBytes(envelope.ct)
     );
     const parsed = JSON.parse(new TextDecoder().decode(plainBuf));
-    if (!parsed || parsed.clientId !== cfg?.clientId || !parsed.user?.sub) {
+    if (!parsed?.user?.id || !parsed?.mode) {
       return null;
     }
     return parsed;
@@ -648,212 +512,69 @@ async function unsealAuth0Session(cfg) {
   }
 }
 
-async function refreshAuth0Session(cfg, session) {
-  if (!session?.refreshToken) {
-    await storageRemove('local', [AUTH0_SESSION_KEY]);
+async function getVerifiedGmailSession() {
+  const [session, chromeUser, credData] = await Promise.all([
+    unsealGmailSession(),
+    getChromeGmailIdentity(),
+    storageGet('local', [GMAIL_FALLBACK_CRED_KEY])
+  ]);
+
+  const fallbackCred = credData[GMAIL_FALLBACK_CRED_KEY] || null;
+  const chromeSignedIn = Boolean(chromeUser.email || chromeUser.id);
+
+  if (!session || !session.user?.id) {
     return {
-      configured: true,
-      config: cfg,
       authenticated: false,
-      expired: true,
-      error: 'Auth0 session expired. Sign in with Auth0 to continue.'
+      mode: '',
+      user: null,
+      chromeSignedIn,
+      chromeEmail: chromeUser.email || '',
+      hasFallbackAccount: Boolean(fallbackCred?.email),
+      fallbackEmail: fallbackCred?.email || '',
+      needsSignIn: true
     };
   }
 
-  try {
-    const body = new URLSearchParams({
-      grant_type: 'refresh_token',
-      client_id: cfg.clientId,
-      refresh_token: session.refreshToken
-    });
-    const res = await fetch(`https://${cfg.domain}/oauth/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString()
-    });
-    const tokenJson = await res.json().catch(() => ({}));
-
-    if (!res.ok) {
-      const code = tokenJson.error || '';
-      if (res.status === 400 || res.status === 401 || res.status === 403 || code === 'invalid_grant') {
-        await storageRemove('local', [AUTH0_SESSION_KEY]);
-        return {
-          configured: true,
-          config: cfg,
-          authenticated: false,
-          expired: true,
-          error: 'Auth0 refresh session expired or was revoked. Please sign in again.'
-        };
-      }
+  if (session.mode === 'chrome-gmail') {
+    const chromeOut = !chromeUser.id && !chromeUser.email;
+    const idMismatch = Boolean(chromeUser.id && session.user.id && chromeUser.id !== session.user.id);
+    const emailMismatch = Boolean(
+      chromeUser.email && session.user.email && chromeUser.email.toLowerCase() !== session.user.email.toLowerCase()
+    );
+    if (chromeOut || idMismatch || emailMismatch) {
+      await storageRemove('local', [GMAIL_SESSION_KEY]);
       return {
-        configured: true,
-        config: cfg,
         authenticated: false,
-        error: redactSecrets(tokenJson.error_description || `Auth0 refresh failed (${res.status}).`)
+        mode: '',
+        user: null,
+        chromeSignedIn,
+        chromeEmail: chromeUser.email || '',
+        hasFallbackAccount: Boolean(fallbackCred?.email),
+        fallbackEmail: fallbackCred?.email || '',
+        accountChanged: true,
+        error: 'Chrome Gmail account changed or signed out. Sign in with Gmail to unlock Antigravity Copilot.'
       };
     }
-
-    let claims = null;
-    if (tokenJson.id_token) {
-      claims = await verifyAuth0IdToken({
-        idToken: tokenJson.id_token,
-        domain: cfg.domain,
-        clientId: cfg.clientId,
-        expectedNonce: null
-      });
-      if (claims.sub !== session.user.sub) {
-        await storageRemove('local', [AUTH0_SESSION_KEY]);
-        return {
-          configured: true,
-          config: cfg,
-          authenticated: false,
-          error: 'Auth0 session identity changed during refresh. Please sign in again.'
-        };
-      }
-    }
-
-    const updatedUser = claims
-      ? {
-          sub: claims.sub,
-          email: (claims.email || session.user.email || '').trim(),
-          email_verified: Boolean(claims.email_verified ?? session.user.email_verified),
-          name: (claims.name || claims.nickname || session.user.name || claims.email || claims.sub).trim()
-        }
-      : session.user;
-
-    const expFromToken = claims?.exp ? claims.exp * 1000 : Date.now() + Number(tokenJson.expires_in || 3600) * 1000;
-    const nextSession = {
-      domain: cfg.domain,
-      clientId: cfg.clientId,
-      user: updatedUser,
-      accessToken: tokenJson.access_token || session.accessToken || '',
-      refreshToken: tokenJson.refresh_token || session.refreshToken,
-      expiresAt: expFromToken,
-      authenticatedAt: session.authenticatedAt || Date.now()
-    };
-    await sealAuth0Session(nextSession);
-
-    return {
-      configured: true,
-      config: cfg,
-      authenticated: true,
-      user: nextSession.user,
-      expiresAt: nextSession.expiresAt
-    };
-  } catch (err) {
-    return {
-      configured: true,
-      config: cfg,
-      authenticated: false,
-      networkError: true,
-      error: redactSecrets(err?.message || 'Network error while refreshing Auth0 session.')
-    };
-  }
-}
-
-async function getVerifiedAuth0Session({ autoRefresh = true } = {}) {
-  const localData = await storageGet('local', [AUTH0_CONFIG_KEY]);
-  const rawCfg = localData[AUTH0_CONFIG_KEY];
-  if (!rawCfg || !rawCfg.domain || !rawCfg.clientId) {
-    return { configured: false, config: null, authenticated: false };
-  }
-
-  const validCfg = validateAuth0ConfigInput(rawCfg);
-  if (!validCfg.ok) {
-    return { configured: false, config: null, authenticated: false, error: validCfg.error };
-  }
-  const cfg = validCfg.config;
-
-  const session = await unsealAuth0Session(cfg);
-  if (!session || !session.user?.sub) {
-    return { configured: true, config: cfg, authenticated: false };
-  }
-
-  if (Date.now() + 60 * 1000 < Number(session.expiresAt || 0)) {
-    return {
-      configured: true,
-      config: cfg,
-      authenticated: true,
-      user: session.user,
-      expiresAt: session.expiresAt
-    };
-  }
-
-  if (autoRefresh) {
-    return refreshAuth0Session(cfg, session);
   }
 
   return {
-    configured: true,
-    config: cfg,
-    authenticated: false,
-    expired: true,
-    error: 'Auth0 session expired. Sign in again to continue.'
+    authenticated: true,
+    mode: session.mode,
+    user: session.user,
+    authenticatedAt: session.authenticatedAt || 0,
+    chromeSignedIn,
+    chromeEmail: chromeUser.email || '',
+    hasFallbackAccount: Boolean(fallbackCred?.email),
+    fallbackEmail: fallbackCred?.email || ''
   };
 }
 
-function launchWebAuthFlowPromise({ url, interactive = true }) {
-  return new Promise((resolve, reject) => {
-    if (!chrome.identity?.launchWebAuthFlow) {
-      reject(new Error('chrome.identity.launchWebAuthFlow is unavailable in this context.'));
-      return;
-    }
-    try {
-      chrome.identity.launchWebAuthFlow({ url, interactive }, (responseUrl) => {
-        if (chrome.runtime?.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
-        } else if (!responseUrl) {
-          reject(new Error('Authentication window closed before completing sign-in.'));
-        } else {
-          resolve(responseUrl);
-        }
-      });
-    } catch (err) {
-      reject(err);
-    }
-  });
-}
-
-function formatAuth0FlowError(rawMsg) {
-  const msg = redactSecrets(rawMsg || 'Auth0 sign-in failed.');
-  if (/user did not approve|canceled|cancelled|closed/i.test(msg)) {
-    return 'Auth0 sign-in window was closed before completion.';
-  }
-  if (/authorization page could not be loaded|ERR_NAME_NOT_RESOLVED/i.test(msg)) {
-    return 'Could not load Auth0 login page. Check your Auth0 Tenant Domain (without https://) and internet connection.';
-  }
-  if (/callback_url_mismatch|redirect_uri/i.test(msg)) {
-    const { callbackUrl } = getAuth0RedirectUris();
-    return `Auth0 Callback URL mismatch. Add this exact URL to Allowed Callback URLs in Auth0 Dashboard: ${callbackUrl}`;
-  }
-  return msg;
-}
-
-async function saveAuth0Config(rawInput) {
-  const validation = validateAuth0ConfigInput(rawInput);
-  if (!validation.ok) {
-    return { ok: false, error: validation.error };
-  }
-
-  const prevData = await storageGet('local', [AUTH0_CONFIG_KEY]);
-  const prev = prevData[AUTH0_CONFIG_KEY];
-  const next = validation.config;
-
-  if (prev && (prev.domain !== next.domain || prev.clientId !== next.clientId)) {
-    await storageRemove('local', [AUTH0_SESSION_KEY]);
-  }
-
-  await storageSet('local', { [AUTH0_CONFIG_KEY]: next });
-  const state = await getAuthStateInternal();
-  return { ok: true, state };
-}
-
-async function ensureVaultBoundToAuth0User(user) {
+async function ensureVaultBoundToGmailUser(user) {
   const localData = await storageGet('local', [VAULT_META_KEY, VAULT_CIPHER_KEY]);
   const existingMeta = localData[VAULT_META_KEY];
   const existingCipher = localData[VAULT_CIPHER_KEY];
 
-  if (existingMeta?.mode === 'auth0' && existingMeta.id === user.sub) {
+  if (existingMeta?.mode === 'gmail' && existingMeta.id === user.id) {
     await migrateLegacySyncKeysIfAny(existingMeta);
     return;
   }
@@ -861,9 +582,9 @@ async function ensureVaultBoundToAuth0User(user) {
   const seedBytes = crypto.getRandomValues(new Uint8Array(32));
   const nextMeta = {
     v: 2,
-    mode: 'auth0',
-    id: user.sub,
-    email: (user.email || user.sub).trim(),
+    mode: 'gmail',
+    id: user.id,
+    email: (user.email || user.id).trim(),
     name: user.name || '',
     lockSeed: bytesToBase64(seedBytes),
     boundAt: Date.now()
@@ -871,15 +592,14 @@ async function ensureVaultBoundToAuth0User(user) {
 
   await getOrCreateDeviceMasterKey(true);
 
-  // Seamless verified migration from legacy pre-Auth0 Google binding when verified email matches
-  if (
-    existingMeta &&
-    existingMeta.mode !== 'auth0' &&
-    existingMeta.email &&
-    user.email &&
-    user.email_verified &&
-    existingMeta.email.toLowerCase() === user.email.toLowerCase()
-  ) {
+  // Seamless migration from earlier Google/Chrome vaults when verified email matches
+  const emailsMatch = Boolean(
+    existingMeta?.email &&
+      user.email &&
+      existingMeta.email.toLowerCase() === user.email.toLowerCase() &&
+      (user.verified || existingMeta.mode === 'gmail' || existingMeta.mode === 'chrome-identity')
+  );
+  if (existingMeta && emailsMatch) {
     if (existingCipher?.outerCt) {
       const legacyUnsealed = await decryptCipherWithMeta(existingMeta, existingCipher);
       if (legacyUnsealed.ok) {
@@ -894,182 +614,125 @@ async function ensureVaultBoundToAuth0User(user) {
     }
   }
 
-  // Only overwrite missing vault meta; preserve another user's sealed vault until explicitly reset
   if (!existingMeta || (!existingMeta.id && !existingMeta.email)) {
     await storageSet('local', { [VAULT_META_KEY]: nextMeta });
     await migrateLegacySyncKeysIfAny(nextMeta);
   }
 }
 
-async function performAuth0PkceLogin(optionalConfig = null) {
-  if (optionalConfig && (optionalConfig.domain || optionalConfig.clientId)) {
-    const saved = await saveAuth0Config(optionalConfig);
-    if (!saved.ok) {
-      return saved;
-    }
-  }
+async function performGmailLogin({ email = '', pin = '' } = {}) {
+  const chromeUser = await getChromeGmailIdentity();
+  const hasChromeIdentity = Boolean(chromeUser.email || chromeUser.id);
+  const trimmedEmail = String(email || '').trim();
+  const trimmedPin = String(pin || '');
 
-  const localData = await storageGet('local', [AUTH0_CONFIG_KEY]);
-  const validation = validateAuth0ConfigInput(localData[AUTH0_CONFIG_KEY] || {});
-  if (!validation.ok) {
-    return { ok: false, needsConfig: true, error: validation.error };
-  }
-  const cfg = validation.config;
-  const { callbackUrl } = getAuth0RedirectUris();
-
-  const verifierBytes = crypto.getRandomValues(new Uint8Array(48));
-  const codeVerifier = base64UrlEncode(verifierBytes);
-  const challengeBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
-  const codeChallenge = base64UrlEncode(new Uint8Array(challengeBuf));
-  const state = base64UrlEncode(crypto.getRandomValues(new Uint8Array(24)));
-  const nonce = base64UrlEncode(crypto.getRandomValues(new Uint8Array(24)));
-
-  const authParams = new URLSearchParams({
-    response_type: 'code',
-    client_id: cfg.clientId,
-    redirect_uri: callbackUrl,
-    scope: cfg.scope,
-    code_challenge: codeChallenge,
-    code_challenge_method: 'S256',
-    state,
-    nonce
-  });
-  if (cfg.audience) {
-    authParams.set('audience', cfg.audience);
-  }
-  if (optionalConfig?.promptLogin || auth0ForcePromptLogin) {
-    authParams.set('prompt', 'login');
-  }
-
-  const authorizeUrl = `https://${cfg.domain}/authorize?${authParams.toString()}`;
-
-  try {
-    const callbackResponseUrl = await launchWebAuthFlowPromise({ url: authorizeUrl, interactive: true });
-    const parsedUrl = new URL(callbackResponseUrl);
-    const params = parsedUrl.searchParams;
-
-    const returnedState = params.get('state') || '';
-    if (!constantTimeStringEqual(returnedState, state)) {
-      return { ok: false, error: 'Auth0 OAuth state verification failed. Please retry sign-in.' };
-    }
-
-    const oauthError = params.get('error');
-    if (oauthError) {
-      const desc = params.get('error_description') || oauthError;
-      return { ok: false, error: formatAuth0FlowError(`${oauthError}: ${desc}`) };
-    }
-
-    const code = params.get('code');
-    if (!code) {
-      return { ok: false, error: 'Auth0 callback did not return an authorization code.' };
-    }
-
-    const tokenBody = new URLSearchParams({
-      grant_type: 'authorization_code',
-      client_id: cfg.clientId,
-      code,
-      code_verifier: codeVerifier,
-      redirect_uri: callbackUrl
-    });
-
-    const tokenRes = await fetch(`https://${cfg.domain}/oauth/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: tokenBody.toString()
-    });
-    const tokenJson = await tokenRes.json().catch(() => ({}));
-
-    if (!tokenRes.ok || !tokenJson.id_token) {
-      const errMsg = tokenJson.error_description || tokenJson.error || `HTTP ${tokenRes.status}`;
-      return { ok: false, error: redactSecrets(`Auth0 token exchange failed: ${errMsg}`) };
-    }
-
-    const claims = await verifyAuth0IdToken({
-      idToken: tokenJson.id_token,
-      domain: cfg.domain,
-      clientId: cfg.clientId,
-      expectedNonce: nonce
-    });
-
-    let profileEmail = (claims.email || '').trim();
-    let profileName = (claims.name || claims.nickname || '').trim();
-    let profileVerified = Boolean(claims.email_verified);
-
-    if ((!profileEmail || !profileName) && tokenJson.access_token) {
-      try {
-        const uiRes = await fetch(`https://${cfg.domain}/userinfo`, {
-          headers: { Authorization: `Bearer ${tokenJson.access_token}` }
-        });
-        if (uiRes.ok) {
-          const ui = await uiRes.json();
-          if (ui?.sub === claims.sub) {
-            profileEmail = (profileEmail || ui.email || '').trim();
-            profileName = (profileName || ui.name || ui.nickname || '').trim();
-            profileVerified = Boolean(profileVerified || ui.email_verified);
-          }
-        }
-      } catch {
-        // Optional enrichment only; verified ID token claims remain authoritative
-      }
-    }
-
+  // Primary path: Chrome Profile signed-in Gmail identity (unless user explicitly submits fallback PIN credentials while offline from Chrome profile)
+  if (hasChromeIdentity && !trimmedEmail && !trimmedPin) {
+    const resolvedEmail = chromeUser.email || `${chromeUser.id}@gmail.com`;
     const user = {
-      sub: claims.sub,
-      email: profileEmail || claims.sub,
-      email_verified: profileVerified,
-      name: profileName || profileEmail || claims.sub
+      id: chromeUser.id || resolvedEmail.toLowerCase(),
+      email: resolvedEmail,
+      name: resolvedEmail.split('@')[0] || 'Gmail User',
+      verified: true
     };
-
-    const expiresAt = claims.exp
-      ? claims.exp * 1000
-      : Date.now() + Number(tokenJson.expires_in || 36000) * 1000;
-
-    await sealAuth0Session({
-      domain: cfg.domain,
-      clientId: cfg.clientId,
+    await sealGmailSession({
+      mode: 'chrome-gmail',
       user,
-      accessToken: tokenJson.access_token || '',
-      refreshToken: tokenJson.refresh_token || '',
-      expiresAt,
       authenticatedAt: Date.now()
     });
-
-    auth0ForcePromptLogin = false;
-    await ensureVaultBoundToAuth0User(user);
-    await migrateLegacyPlaintextBrainIfAny(user.sub);
-
-    const nextState = await getAuthStateInternal();
-    return { ok: true, state: nextState };
-  } catch (err) {
-    return { ok: false, error: formatAuth0FlowError(err?.message) };
+    await ensureVaultBoundToGmailUser(user);
+    await migrateLegacyPlaintextBrainIfAny(user.id);
+    const state = await getAuthStateInternal();
+    return { ok: true, state };
   }
+
+  // Fallback path when Chrome profile isn't signed in (or user enters Gmail + Lock PIN directly)
+  if (!hasChromeIdentity && !trimmedEmail && !trimmedPin) {
+    const credData = await storageGet('local', [GMAIL_FALLBACK_CRED_KEY]);
+    const existingCred = credData[GMAIL_FALLBACK_CRED_KEY];
+    return {
+      ok: false,
+      needsChromeSignIn: true,
+      hasFallbackAccount: Boolean(existingCred?.email),
+      fallbackEmail: existingCred?.email || '',
+      error:
+        'No Chrome Gmail account detected. Sign in via Chrome\'s top-right profile menu and click Sign In again, or enter your Gmail address & Lock PIN below.'
+    };
+  }
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+    return {
+      ok: false,
+      error: 'Enter a valid Gmail email address (e.g. name@gmail.com).'
+    };
+  }
+  if (!trimmedPin || trimmedPin.length < 4) {
+    return {
+      ok: false,
+      error: 'Enter a Lock PIN/passphrase of at least 4 characters.'
+    };
+  }
+
+  const emailLower = trimmedEmail.toLowerCase();
+  const credData = await storageGet('local', [GMAIL_FALLBACK_CRED_KEY]);
+  const existingCred = credData[GMAIL_FALLBACK_CRED_KEY];
+
+  let userId = '';
+  if (existingCred && existingCred.email) {
+    if (existingCred.email.toLowerCase() !== emailLower) {
+      return {
+        ok: false,
+        error: `This browser profile is locked to ${existingCred.email}. Sign in as ${existingCred.email} or reset the vault first.`
+      };
+    }
+    const candidateHash = await deriveGmailPinHash(emailLower, trimmedPin, base64ToBytes(existingCred.salt));
+    if (!constantTimeEqual(candidateHash, base64ToBytes(existingCred.pinHash))) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Incorrect Gmail Lock PIN. Please try again.'
+      };
+    }
+    userId = existingCred.id;
+  } else {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const pinHash = await deriveGmailPinHash(emailLower, trimmedPin, salt);
+    userId = `gmail_${(await computeSha256Hex(emailLower)).slice(0, 20)}`;
+    await storageSet('local', {
+      [GMAIL_FALLBACK_CRED_KEY]: {
+        v: 1,
+        id: userId,
+        email: trimmedEmail,
+        salt: bytesToBase64(salt),
+        pinHash: bytesToBase64(pinHash),
+        createdAt: Date.now()
+      }
+    });
+  }
+
+  const user = {
+    id: userId,
+    email: trimmedEmail,
+    name: trimmedEmail.split('@')[0] || 'Gmail User',
+    verified: false
+  };
+  await sealGmailSession({
+    mode: 'gmail-pin',
+    user,
+    authenticatedAt: Date.now()
+  });
+  await ensureVaultBoundToGmailUser(user);
+  await migrateLegacyPlaintextBrainIfAny(user.id);
+  const state = await getAuthStateInternal();
+  return { ok: true, state };
 }
 
-async function performAuth0Logout() {
+async function performGmailLogout() {
   unhealthyModelUntil.clear();
   preferredFallbackByPrimary.clear();
-  auth0ForcePromptLogin = true;
-
-  const localData = await storageGet('local', [AUTH0_CONFIG_KEY]);
-  const cfg = localData[AUTH0_CONFIG_KEY];
-  await storageRemove('local', [AUTH0_SESSION_KEY]);
-
-  if (cfg?.domain && cfg?.clientId && chrome.identity?.launchWebAuthFlow) {
-    const { logoutUrl } = getAuth0RedirectUris();
-    const params = new URLSearchParams({
-      client_id: cfg.clientId,
-      returnTo: logoutUrl
-    });
-    const endSessionUrl = `https://${cfg.domain}/v2/logout?${params.toString()}`;
-    try {
-      await launchWebAuthFlowPromise({ url: endSessionUrl, interactive: false });
-    } catch {
-      // Best-effort federated logout; local encrypted session is already wiped and next login forces prompt=login
-    }
-  }
-
-  const nextState = await getAuthStateInternal({ autoRefresh: false });
-  return { ok: true, state: nextState };
+  await storageRemove('local', [GMAIL_SESSION_KEY]);
+  const state = await getAuthStateInternal();
+  return { ok: true, state };
 }
 
 async function getBrainVaultStorageKey(sub) {
@@ -1162,7 +825,7 @@ async function migrateLegacyPlaintextBrainIfAny(sub) {
 
 function buildVaultAad(meta) {
   const extId = chrome.runtime?.id || 'antigravity-local';
-  const prefix = meta?.mode === 'auth0' ? 'AGY-LOCK-V2' : 'AGY-LOCK-V1';
+  const prefix = meta?.mode === 'gmail' ? 'AGY-LOCK-V2' : 'AGY-LOCK-V1';
   return new TextEncoder().encode(`${prefix}|${extId}|${meta.id || ''}|${meta.email.toLowerCase()}`);
 }
 
@@ -1220,7 +883,7 @@ async function sealVaultKeys(meta, primaryKey, backupKeysList = []) {
     })
   );
 
-  // Layer 4a: Auth0 identity-bound AES-256-GCM encryption
+  // Layer 4a: Gmail identity-bound AES-256-GCM encryption
   const innerCtBuf = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: iv1, additionalData: aad },
     encKey,
@@ -1319,35 +982,38 @@ async function decryptCipherWithMeta(meta, cipher) {
   }
 }
 
-function checkAuth0VaultMatch(meta, authSession) {
-  if (!authSession?.authenticated || !authSession.user?.sub) {
+function checkGmailVaultMatch(meta, authSession) {
+  if (!authSession?.authenticated || !authSession.user?.id) {
     return { match: false, reason: 'auth_required' };
   }
   if (!meta || !meta.id) {
     return { match: false, reason: 'not_bound' };
   }
-  if (meta.mode !== 'auth0' || meta.id !== authSession.user.sub) {
+  const emailMatch = Boolean(
+    meta.email && authSession.user.email && meta.email.toLowerCase() === authSession.user.email.toLowerCase()
+  );
+  if (meta.mode !== 'gmail' || (meta.id !== authSession.user.id && !emailMatch)) {
     return {
       match: false,
       reason: 'mismatch',
-      currentEmail: authSession.user.email || authSession.user.sub
+      currentEmail: authSession.user.email || authSession.user.id
     };
   }
   return { match: true };
 }
 
 async function unsealVaultKeys(existingAuthSession = null) {
-  const authSession = existingAuthSession || await getVerifiedAuth0Session({ autoRefresh: true });
-  if (!authSession?.authenticated || !authSession.user?.sub) {
+  const authSession = existingAuthSession || await getVerifiedGmailSession();
+  if (!authSession?.authenticated || !authSession.user?.id) {
     return {
       ok: false,
       status: 401,
       authRequired: true,
-      error: authSession?.error || 'Auth0 sign-in required. Authenticate with Auth0 to unlock Antigravity Copilot.'
+      error: authSession?.error || 'Gmail sign-in required. Authenticate with Gmail to unlock Antigravity Copilot.'
     };
   }
 
-  await ensureVaultBoundToAuth0User(authSession.user);
+  await ensureVaultBoundToGmailUser(authSession.user);
 
   const localData = await storageGet('local', [VAULT_META_KEY, VAULT_CIPHER_KEY]);
   const meta = localData[VAULT_META_KEY];
@@ -1358,11 +1024,11 @@ async function unsealVaultKeys(existingAuthSession = null) {
       ok: false,
       status: 403,
       needsBind: true,
-      error: 'Vault is not bound to an Auth0 user yet.'
+      error: 'Vault is not bound to a Gmail account yet.'
     };
   }
 
-  const acctCheck = checkAuth0VaultMatch(meta, authSession);
+  const acctCheck = checkGmailVaultMatch(meta, authSession);
   if (!acctCheck.match) {
     return {
       ok: false,
@@ -1394,7 +1060,7 @@ async function migrateLegacySyncKeysIfAny(meta) {
 }
 
 async function getVaultStatusInternal(existingAuthSession = null) {
-  const authSession = existingAuthSession || await getVerifiedAuth0Session({ autoRefresh: false });
+  const authSession = existingAuthSession || await getVerifiedGmailSession();
   const [localData, syncData] = await Promise.all([
     storageGet('local', [VAULT_META_KEY, VAULT_CIPHER_KEY]),
     storageGet('sync', ['apiKey'])
@@ -1405,7 +1071,7 @@ async function getVaultStatusInternal(existingAuthSession = null) {
   const legacyPrimary = normalizeApiKey(syncData.apiKey);
 
   if (authSession.authenticated && meta && !cipher && legacyPrimary) {
-    const acctCheck = checkAuth0VaultMatch(meta, authSession);
+    const acctCheck = checkGmailVaultMatch(meta, authSession);
     if (acctCheck.match) {
       try {
         await migrateLegacySyncKeysIfAny(meta);
@@ -1419,14 +1085,14 @@ async function getVaultStatusInternal(existingAuthSession = null) {
     await storageRemove('sync', ['apiKey', 'backupApiKeys']);
   }
 
-  const acctCheck = checkAuth0VaultMatch(meta, authSession);
+  const acctCheck = checkGmailVaultMatch(meta, authSession);
   return {
     ok: true,
     authenticated: Boolean(authSession.authenticated),
-    bound: Boolean(meta && meta.id && meta.mode === 'auth0'),
+    bound: Boolean(meta && meta.id && meta.mode === 'gmail'),
     mode: meta?.mode || '',
     email: meta?.email || '',
-    sub: meta?.id || '',
+    id: meta?.id || '',
     boundAt: meta?.boundAt || 0,
     accountMatch: Boolean(authSession.authenticated && acctCheck.match),
     mismatchEmail: acctCheck.currentEmail || '',
@@ -1437,45 +1103,43 @@ async function getVaultStatusInternal(existingAuthSession = null) {
   };
 }
 
-async function getAuthStateInternal({ autoRefresh = true } = {}) {
-  const authSession = await getVerifiedAuth0Session({ autoRefresh });
+async function getAuthStateInternal() {
+  const authSession = await getVerifiedGmailSession();
   const vaultStatus = await getVaultStatusInternal(authSession);
-  const { callbackUrl, logoutUrl } = getAuth0RedirectUris();
   return {
     ok: true,
-    configured: Boolean(authSession.configured),
     authenticated: Boolean(authSession.authenticated),
+    mode: authSession.mode || '',
     user: authSession.authenticated ? authSession.user : null,
-    expiresAt: authSession.authenticated ? authSession.expiresAt : 0,
-    expired: Boolean(authSession.expired),
-    networkError: Boolean(authSession.networkError),
+    chromeSignedIn: Boolean(authSession.chromeSignedIn),
+    chromeEmail: authSession.chromeEmail || '',
+    hasFallbackAccount: Boolean(authSession.hasFallbackAccount),
+    fallbackEmail: authSession.fallbackEmail || '',
+    accountChanged: Boolean(authSession.accountChanged),
     error: authSession.error || '',
-    config: authSession.config || null,
-    redirectUri: callbackUrl,
-    logoutUri: logoutUrl,
     vaultStatus
   };
 }
 
 async function saveAndLockKeys({ apiKey, backupApiKeys, clearBackups = false }) {
-  const authSession = await getVerifiedAuth0Session({ autoRefresh: true });
-  if (!authSession.authenticated || !authSession.user?.sub) {
+  const authSession = await getVerifiedGmailSession();
+  if (!authSession.authenticated || !authSession.user?.id) {
     return {
       ok: false,
       status: 401,
       authRequired: true,
-      error: authSession.error || 'Auth0 sign-in required before saving or modifying API keys.'
+      error: authSession.error || 'Gmail sign-in required before saving or modifying API keys.'
     };
   }
 
-  await ensureVaultBoundToAuth0User(authSession.user);
+  await ensureVaultBoundToGmailUser(authSession.user);
   const status = await getVaultStatusInternal(authSession);
   if (!status.accountMatch) {
     return {
       ok: false,
       status: 403,
       accountMismatch: true,
-      error: `Account mismatch: vault is locked to ${status.email || status.sub}. Reset vault to re-seal under ${authSession.user.email}.`
+      error: `Account mismatch: vault is locked to ${status.email || status.id}. Reset vault to re-seal under ${authSession.user.email}.`
     };
   }
 
@@ -1532,36 +1196,35 @@ async function saveAndLockKeys({ apiKey, backupApiKeys, clearBackups = false }) 
   };
 }
 
-async function resetVault({ includeAuthConfig = false } = {}) {
+async function resetVault({ includeFallbackCred = false } = {}) {
   unhealthyModelUntil.clear();
   preferredFallbackByPrimary.clear();
 
-  if (includeAuthConfig) {
-    auth0ForcePromptLogin = true;
+  if (includeFallbackCred) {
     await Promise.all([
-      storageRemove('local', [VAULT_META_KEY, VAULT_CIPHER_KEY, AUTH0_SESSION_KEY, AUTH0_CONFIG_KEY]),
+      storageRemove('local', [VAULT_META_KEY, VAULT_CIPHER_KEY, GMAIL_SESSION_KEY, GMAIL_FALLBACK_CRED_KEY]),
       storageRemove('sync', ['apiKey', 'backupApiKeys']),
       clearDeviceMasterKey()
     ]);
-    return getAuthStateInternal({ autoRefresh: false });
+    return getAuthStateInternal();
   }
 
-  const authSession = await getVerifiedAuth0Session({ autoRefresh: false });
-  if (authSession.authenticated && authSession.user?.sub) {
+  const authSession = await getVerifiedGmailSession();
+  if (authSession.authenticated && authSession.user?.id) {
     await Promise.all([
       storageRemove('local', [VAULT_META_KEY, VAULT_CIPHER_KEY]),
       storageRemove('sync', ['apiKey', 'backupApiKeys'])
     ]);
-    await ensureVaultBoundToAuth0User(authSession.user);
+    await ensureVaultBoundToGmailUser(authSession.user);
   } else {
     await Promise.all([
-      storageRemove('local', [VAULT_META_KEY, VAULT_CIPHER_KEY, AUTH0_SESSION_KEY]),
+      storageRemove('local', [VAULT_META_KEY, VAULT_CIPHER_KEY, GMAIL_SESSION_KEY, GMAIL_FALLBACK_CRED_KEY]),
       storageRemove('sync', ['apiKey', 'backupApiKeys']),
       clearDeviceMasterKey()
     ]);
   }
 
-  return getAuthStateInternal({ autoRefresh: false });
+  return getAuthStateInternal();
 }
 
 async function verifyApiKey(rawKey) {
@@ -1650,8 +1313,8 @@ chrome.runtime.onInstalled.addListener(() => {
     }
   );
 
-  // Refresh Auth0 / vault state silently on startup/update
-  getVaultStatusInternal().catch(() => {});
+  // Validate Gmail session & vault state cleanly on startup/update
+  getVerifiedGmailSession().catch(() => {});
 
   // Setup context menus
   chrome.contextMenus.removeAll(() => {
@@ -1688,41 +1351,38 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-// Handle Auth0 PKCE lifecycle, encrypted Brain memory, screenshots, and 5-Protocol Vault operations
+// Handle Gmail Authentication lifecycle, encrypted Brain memory, screenshots, and 5-Protocol Vault operations
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'GET_AUTH_STATE') {
-    getAuthStateInternal({ autoRefresh: msg.autoRefresh !== false })
+    getAuthStateInternal()
       .then(sendResponse)
-      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Auth0 state check failed') }));
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Gmail auth state check failed') }));
     return true;
   }
-  if (msg?.type === 'SAVE_AUTH0_CONFIG') {
-    saveAuth0Config(msg.config || msg)
+  if (msg?.type === 'GMAIL_LOGIN') {
+    performGmailLogin({
+      email: msg.email || '',
+      pin: msg.pin || ''
+    })
       .then(sendResponse)
-      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to save Auth0 configuration') }));
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Gmail sign-in failed') }));
     return true;
   }
-  if (msg?.type === 'AUTH0_LOGIN') {
-    performAuth0PkceLogin(msg.config || (msg.domain || msg.clientId || msg.promptLogin ? msg : null))
+  if (msg?.type === 'GMAIL_LOGOUT') {
+    performGmailLogout()
       .then(sendResponse)
-      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Auth0 login failed') }));
-    return true;
-  }
-  if (msg?.type === 'AUTH0_LOGOUT') {
-    performAuth0Logout()
-      .then(sendResponse)
-      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Auth0 logout failed') }));
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Gmail sign-out failed') }));
     return true;
   }
   if (msg?.type === 'CAPTURE_SCREENSHOT') {
-    getVerifiedAuth0Session({ autoRefresh: true })
+    getVerifiedGmailSession()
       .then((authSession) => {
         if (!authSession.authenticated) {
           sendResponse({
             ok: false,
             status: 401,
             authRequired: true,
-            error: authSession.error || 'Auth0 sign-in required for screen capture.'
+            error: authSession.error || 'Gmail sign-in required for screen capture.'
           });
           return;
         }
@@ -1740,14 +1400,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg?.type === 'VERIFY_API_KEY') {
-    getVerifiedAuth0Session({ autoRefresh: true })
+    getVerifiedGmailSession()
       .then((authSession) => {
         if (!authSession.authenticated) {
           return {
             ok: false,
             status: 401,
             authRequired: true,
-            error: authSession.error || 'Auth0 sign-in required before verifying an API key.'
+            error: authSession.error || 'Gmail sign-in required before verifying an API key.'
           };
         }
         return verifyApiKey(msg.apiKey);
@@ -1773,24 +1433,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg?.type === 'RESET_VAULT') {
-    resetVault({ includeAuthConfig: Boolean(msg.includeAuthConfig) })
+    resetVault({ includeFallbackCred: Boolean(msg.includeFallbackCred) })
       .then((state) => sendResponse({ ok: true, state, status: state.vaultStatus }))
       .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to reset vault') }));
     return true;
   }
   if (msg?.type === 'GET_BRAIN_MEMORIES') {
-    getVerifiedAuth0Session({ autoRefresh: true })
+    getVerifiedGmailSession()
       .then(async (authSession) => {
-        if (!authSession.authenticated || !authSession.user?.sub) {
+        if (!authSession.authenticated || !authSession.user?.id) {
           return {
             ok: false,
             status: 401,
             authRequired: true,
-            error: authSession.error || 'Auth0 sign-in required to access Brain memory.'
+            error: authSession.error || 'Gmail sign-in required to access Brain memory.'
           };
         }
-        await migrateLegacyPlaintextBrainIfAny(authSession.user.sub);
-        const memories = await getUserBrainMemories(authSession.user.sub);
+        await migrateLegacyPlaintextBrainIfAny(authSession.user.id);
+        const memories = await getUserBrainMemories(authSession.user.id);
         return { ok: true, memories };
       })
       .then(sendResponse)
@@ -1798,17 +1458,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg?.type === 'SET_BRAIN_MEMORIES') {
-    getVerifiedAuth0Session({ autoRefresh: true })
+    getVerifiedGmailSession()
       .then(async (authSession) => {
-        if (!authSession.authenticated || !authSession.user?.sub) {
+        if (!authSession.authenticated || !authSession.user?.id) {
           return {
             ok: false,
             status: 401,
             authRequired: true,
-            error: authSession.error || 'Auth0 sign-in required to save Brain memory.'
+            error: authSession.error || 'Gmail sign-in required to save Brain memory.'
           };
         }
-        const saved = await setUserBrainMemories(authSession.user.sub, msg.memories);
+        const saved = await setUserBrainMemories(authSession.user.id, msg.memories);
         return { ok: true, memories: saved };
       })
       .then(sendResponse)
@@ -1816,6 +1476,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 });
+
+if (chrome.identity?.onSignInChanged?.addListener) {
+  chrome.identity.onSignInChanged.addListener(() => {
+    unhealthyModelUntil.clear();
+    preferredFallbackByPrimary.clear();
+    // Enforce live Chrome Gmail sign-out / account-switch lock immediately
+    getVerifiedGmailSession().catch(() => {});
+  });
+}
 
 function isInjectableUrl(url) {
   return Boolean(url && /^https?:\/\//i.test(url));

@@ -97,15 +97,15 @@
   };
 
   let authState = {
-    configured: false,
     authenticated: false,
+    mode: '',
     user: null,
-    config: null,
-    redirectUri: '',
-    logoutUri: '',
+    chromeSignedIn: false,
+    chromeEmail: '',
+    hasFallbackAccount: false,
+    fallbackEmail: '',
     error: ''
   };
-  let isEditingAuth0DrawerConfig = false;
 
   let vaultStatus = {
     authenticated: false,
@@ -522,7 +522,7 @@
       background: rgba(239, 68, 68, 0.15);
     }
 
-    /* Full-Drawer Auth0 Lock Overlay */
+    /* Full-Drawer Gmail Lock Overlay */
     .copilot-drawer.auth-locked #btn-attach-page,
     .copilot-drawer.auth-locked #btn-capture-screen,
     .copilot-drawer.auth-locked .brain-btn-wrap,
@@ -538,7 +538,7 @@
     .copilot-drawer.auth-locked .copilot-footer {
       display: none !important;
     }
-    .auth0-lock-screen {
+    .gmail-lock-screen {
       display: none;
       flex: 1;
       overflow-y: auto;
@@ -548,10 +548,10 @@
       justify-content: center;
       background: #0f172a;
     }
-    .copilot-drawer.auth-locked .auth0-lock-screen {
+    .copilot-drawer.auth-locked .gmail-lock-screen {
       display: flex;
     }
-    .auth0-lock-card {
+    .gmail-lock-card {
       background: #1e293b;
       border: 1px solid #334155;
       border-radius: 12px;
@@ -561,16 +561,16 @@
       gap: 12px;
       box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
     }
-    .auth0-lock-hero {
+    .gmail-lock-hero {
       display: flex;
       align-items: center;
       gap: 12px;
     }
-    .auth0-shield-badge {
+    .gmail-shield-badge {
       width: 40px;
       height: 40px;
       border-radius: 10px;
-      background: rgba(99, 102, 241, 0.18);
+      background: rgba(59, 130, 246, 0.18);
       border: 1px solid rgba(99, 102, 241, 0.45);
       display: flex;
       align-items: center;
@@ -578,84 +578,38 @@
       font-size: 20px;
       flex-shrink: 0;
     }
-    .auth0-lock-heading {
+    .gmail-lock-heading {
       font-size: 15px;
       font-weight: 700;
       color: #f8fafc;
     }
-    .auth0-lock-sub {
+    .gmail-lock-sub {
       font-size: 12px;
       color: #94a3b8;
       line-height: 1.4;
       margin-top: 2px;
     }
-    .auth0-tenant-pill {
-      font-size: 11px;
-      color: #c7d2fe;
-      background: rgba(79, 70, 229, 0.16);
-      border: 1px solid rgba(99, 102, 241, 0.35);
+    .gmail-detected-pill {
+      font-size: 12px;
+      color: #a7f3d0;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.35);
       padding: 6px 10px;
       border-radius: 7px;
       word-break: break-all;
     }
-    .auth0-url-box {
-      background: #0f172a;
-      border: 1px solid #334155;
-      border-radius: 8px;
-      padding: 10px;
+    .gmail-pin-form {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #334155;
     }
-    .auth0-url-title {
+    .gmail-pin-caption {
       font-size: 11px;
       color: #94a3b8;
     }
-    .auth0-url-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .auth0-url-code {
-      flex: 1;
-      font-size: 11px;
-      color: #34d399;
-      background: #020617;
-      border: 1px solid #1e293b;
-      border-radius: 5px;
-      padding: 4px 7px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    }
-    .btn-copy-mini {
-      background: #334155;
-      color: #f8fafc;
-      border: none;
-      border-radius: 5px;
-      padding: 4px 8px;
-      font-size: 11px;
-      cursor: pointer;
-      flex-shrink: 0;
-    }
-    .btn-copy-mini:hover {
-      background: #4f46e5;
-    }
-    .btn-secondary-outline {
-      background: transparent;
-      border: 1px solid #475569;
-      color: #cbd5e1;
-      padding: 7px 11px;
-      border-radius: 7px;
-      font-size: 12px;
-      cursor: pointer;
-    }
-    .btn-secondary-outline:hover {
-      border-color: #6366f1;
-      color: #ffffff;
-    }
-    .auth0-status-banner {
+    .gmail-status-banner {
       display: none;
       font-size: 12px;
       line-height: 1.4;
@@ -663,19 +617,19 @@
       border-radius: 7px;
       word-break: break-word;
     }
-    .auth0-status-banner.error {
+    .gmail-status-banner.error {
       display: block;
       background: rgba(239, 68, 68, 0.14);
       border: 1px solid rgba(239, 68, 68, 0.4);
       color: #fca5a5;
     }
-    .auth0-status-banner.info {
+    .gmail-status-banner.info {
       display: block;
       background: rgba(99, 102, 241, 0.16);
       border: 1px solid rgba(99, 102, 241, 0.4);
       color: #c7d2fe;
     }
-    .drawer-auth0-session-row {
+    .drawer-gmail-session-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -1557,7 +1511,7 @@
   selectionTooltip.innerHTML = `${icons.sparkle}<span>Ask Antigravity</span>`;
   shadow.appendChild(selectionTooltip);
 
-  // Render Drawer Structure (starts Auth0-locked until background verifies session)
+  // Render Drawer Structure (starts Gmail-locked until background verifies session)
   const drawer = document.createElement('div');
   drawer.className = 'copilot-drawer auth-locked';
   drawer.innerHTML = `
@@ -1584,53 +1538,30 @@
       </div>
     </header>
 
-    <div class="auth0-lock-screen" id="auth0-lock-screen">
-      <div class="auth0-lock-card">
-        <div class="auth0-lock-hero">
-          <div class="auth0-shield-badge">🔐</div>
+    <div class="gmail-lock-screen" id="gmail-lock-screen">
+      <div class="gmail-lock-card">
+        <div class="gmail-lock-hero">
+          <div class="gmail-shield-badge">✉️</div>
           <div>
-            <div class="auth0-lock-heading">Protected by Auth0</div>
-            <div class="auth0-lock-sub" id="drawer-auth0-subtitle">Sign in with Auth0 PKCE to unlock Copilot, Brain Memory, and your API Vault.</div>
+            <div class="gmail-lock-heading">Protected by Gmail</div>
+            <div class="gmail-lock-sub" id="drawer-gmail-subtitle">Sign in with your Gmail account to unlock Copilot, Brain Memory, and your API Vault.</div>
           </div>
         </div>
 
-        <div id="drawer-auth0-signin-box" style="display: none; flex-direction: column; gap: 10px;">
-          <div id="drawer-auth0-tenant-label" class="auth0-tenant-pill"></div>
-          <button type="button" class="btn-bind-google" id="btn-auth0-signin-drawer">🔐 Sign In with Auth0</button>
-          <button type="button" class="btn-secondary-outline" id="btn-auth0-edit-config-drawer">Configure Auth0 Tenant</button>
-        </div>
+        <div id="drawer-gmail-detected-pill" class="gmail-detected-pill" style="display: none;"></div>
+        <button type="button" class="btn-bind-google" id="btn-gmail-signin-drawer">✉️ Sign In with Gmail</button>
 
-        <div id="drawer-auth0-setup-form" style="display: none; flex-direction: column; gap: 10px;">
-          <div class="form-group" style="margin-bottom: 0;">
-            <label class="form-label">Auth0 Tenant Domain</label>
-            <input type="text" id="input-auth0-domain-drawer" class="form-input" placeholder="your-tenant.us.auth0.com" autocomplete="off">
-          </div>
-          <div class="form-group" style="margin-bottom: 0;">
-            <label class="form-label">Auth0 Client ID (SPA / Native, Auth Method: None)</label>
-            <input type="text" id="input-auth0-client-id-drawer" class="form-input" placeholder="Paste Auth0 Client ID" autocomplete="off">
-          </div>
-          <div class="form-group" style="margin-bottom: 0;">
-            <label class="form-label">API Audience (Optional)</label>
-            <input type="text" id="input-auth0-audience-drawer" class="form-input" placeholder="https://api.example.com (optional)" autocomplete="off">
-          </div>
-          <div class="auth0-url-box">
-            <div class="auth0-url-title">Add to Auth0 Dashboard → Allowed Callback & Logout URLs:</div>
-            <div class="auth0-url-row">
-              <code id="drawer-auth0-callback-url" class="auth0-url-code"></code>
-              <button type="button" id="btn-copy-callback-drawer" class="btn-copy-mini">Copy</button>
-            </div>
-            <div class="auth0-url-row">
-              <code id="drawer-auth0-logout-url" class="auth0-url-code"></code>
-              <button type="button" id="btn-copy-logout-drawer" class="btn-copy-mini">Copy</button>
-            </div>
-          </div>
-          <div style="display: flex; gap: 8px;">
-            <button type="button" class="btn-bind-google" id="btn-auth0-save-signin-drawer" style="flex: 1;">Save & Sign In with Auth0</button>
-            <button type="button" class="btn-secondary-outline" id="btn-auth0-cancel-edit-drawer" style="display: none;">Cancel</button>
+        <div id="drawer-gmail-pin-row" class="gmail-pin-form" style="display: none;">
+          <div class="gmail-pin-caption">Chrome profile not signed in? Sign in with Gmail + Lock PIN:</div>
+          <input type="email" id="input-gmail-email-drawer" class="form-input" placeholder="Your Gmail (e.g. name@gmail.com)" autocomplete="email">
+          <input type="password" id="input-gmail-pin-drawer" class="form-input" placeholder="Lock PIN / passphrase (min 4 chars)" autocomplete="off">
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <button type="button" class="btn-bind-google" id="btn-gmail-pin-signin-drawer" style="flex: 1;">Unlock with Gmail & PIN</button>
+            <button type="button" class="btn-reset-vault" id="btn-gmail-reset-cred-drawer" style="display: none;">Reset</button>
           </div>
         </div>
 
-        <div id="drawer-auth0-status" class="auth0-status-banner"></div>
+        <div id="drawer-gmail-status" class="gmail-status-banner"></div>
       </div>
     </div>
 
@@ -1645,7 +1576,7 @@
         <button type="button" class="brain-clear-btn" id="btn-clear-brain">Clear All</button>
       </div>
       <div style="font-size: 11px; color: #94a3b8; line-height: 1.4;">
-        Facts, preferences, syllabus, or instructions saved here are encrypted per Auth0 account and persist across all tabs and restarts. You can also say <em>"Remember that..."</em> or type <code>/remember ...</code> in chat.
+        Facts, preferences, syllabus, or instructions saved here are encrypted per Gmail account and persist across all tabs and restarts. You can also say <em>"Remember that..."</em> or type <code>/remember ...</code> in chat.
       </div>
       <div class="form-group" style="margin-bottom: 0;">
         <label class="form-checkbox-label">
@@ -1661,22 +1592,21 @@
     </div>
 
     <div class="settings-panel" id="settings-panel">
-      <div class="settings-title">Auth0 Identity & 5-Protocol Vault</div>
+      <div class="settings-title">Gmail Identity & 5-Protocol Vault</div>
       <div class="drawer-vault-card" id="drawer-vault-card">
-        <div class="drawer-auth0-session-row">
-          <div id="drawer-auth0-user-label" class="drawer-vault-badge" style="color: #f8fafc; font-weight: 600;">Auth0 Verified Session</div>
+        <div class="drawer-gmail-session-row">
+          <div id="drawer-gmail-user-label" class="drawer-vault-badge" style="color: #f8fafc; font-weight: 600;">Gmail Verified Session</div>
           <div style="display: flex; gap: 6px; flex-shrink: 0;">
-            <button type="button" class="btn-secondary-outline" id="btn-auth0-reconfig-drawer" style="padding: 3px 8px; font-size: 11px;">Tenant</button>
-            <button type="button" class="btn-reset-vault" id="btn-auth0-signout-drawer">Sign Out</button>
+            <button type="button" class="btn-reset-vault" id="btn-gmail-signout-drawer">Sign Out</button>
           </div>
         </div>
-        <div class="drawer-vault-badge" id="drawer-vault-badge">Checking Auth0 vault lock...</div>
+        <div class="drawer-vault-badge" id="drawer-vault-badge">Checking Gmail vault lock...</div>
         <button type="button" class="btn-reset-vault" id="btn-reset-vault-drawer" style="display: none;">Reset API Key Vault</button>
       </div>
       <div class="form-group">
         <label class="form-label">Google Gemini API Key (Write-Only 🔒)</label>
         <input type="password" id="input-api-key" class="form-input" placeholder="Paste Gemini key (never displayed once locked)" autocomplete="off">
-        <div id="drawer-key-hint" style="font-size: 11px; color: #64748b; margin-top: 4px;">Sealed using Auth0 Identity & 5 Protocol Locks. Once locked, the key is never revealed again.</div>
+        <div id="drawer-key-hint" style="font-size: 11px; color: #64748b; margin-top: 4px;">Sealed using Gmail Identity & 5 Protocol Locks. Once locked, the key is never revealed again.</div>
       </div>
       <div class="form-group">
         <label class="form-label" style="display: flex; justify-content: space-between; align-items: center;">
@@ -1802,26 +1732,18 @@
   const inputBrainSearch = shadow.getElementById('input-brain-search');
   const brainListEl = shadow.getElementById('brain-list');
   const settingsPanel = shadow.getElementById('settings-panel');
-  const auth0LockScreen = shadow.getElementById('auth0-lock-screen');
-  const drawerAuth0Subtitle = shadow.getElementById('drawer-auth0-subtitle');
-  const drawerAuth0SigninBox = shadow.getElementById('drawer-auth0-signin-box');
-  const drawerAuth0TenantLabel = shadow.getElementById('drawer-auth0-tenant-label');
-  const btnAuth0SigninDrawer = shadow.getElementById('btn-auth0-signin-drawer');
-  const btnAuth0EditConfigDrawer = shadow.getElementById('btn-auth0-edit-config-drawer');
-  const drawerAuth0SetupForm = shadow.getElementById('drawer-auth0-setup-form');
-  const inputAuth0DomainDrawer = shadow.getElementById('input-auth0-domain-drawer');
-  const inputAuth0ClientIdDrawer = shadow.getElementById('input-auth0-client-id-drawer');
-  const inputAuth0AudienceDrawer = shadow.getElementById('input-auth0-audience-drawer');
-  const drawerAuth0CallbackCode = shadow.getElementById('drawer-auth0-callback-url');
-  const drawerAuth0LogoutCode = shadow.getElementById('drawer-auth0-logout-url');
-  const btnCopyCallbackDrawer = shadow.getElementById('btn-copy-callback-drawer');
-  const btnCopyLogoutDrawer = shadow.getElementById('btn-copy-logout-drawer');
-  const btnAuth0SaveSigninDrawer = shadow.getElementById('btn-auth0-save-signin-drawer');
-  const btnAuth0CancelEditDrawer = shadow.getElementById('btn-auth0-cancel-edit-drawer');
-  const drawerAuth0Status = shadow.getElementById('drawer-auth0-status');
-  const drawerAuth0UserLabel = shadow.getElementById('drawer-auth0-user-label');
-  const btnAuth0ReconfigDrawer = shadow.getElementById('btn-auth0-reconfig-drawer');
-  const btnAuth0SignoutDrawer = shadow.getElementById('btn-auth0-signout-drawer');
+  const gmailLockScreen = shadow.getElementById('gmail-lock-screen');
+  const drawerGmailSubtitle = shadow.getElementById('drawer-gmail-subtitle');
+  const drawerGmailDetectedPill = shadow.getElementById('drawer-gmail-detected-pill');
+  const btnGmailSigninDrawer = shadow.getElementById('btn-gmail-signin-drawer');
+  const drawerGmailPinRow = shadow.getElementById('drawer-gmail-pin-row');
+  const inputGmailEmailDrawer = shadow.getElementById('input-gmail-email-drawer');
+  const inputGmailPinDrawer = shadow.getElementById('input-gmail-pin-drawer');
+  const btnGmailPinSigninDrawer = shadow.getElementById('btn-gmail-pin-signin-drawer');
+  const btnGmailResetCredDrawer = shadow.getElementById('btn-gmail-reset-cred-drawer');
+  const drawerGmailStatus = shadow.getElementById('drawer-gmail-status');
+  const drawerGmailUserLabel = shadow.getElementById('drawer-gmail-user-label');
+  const btnGmailSignoutDrawer = shadow.getElementById('btn-gmail-signout-drawer');
   const drawerVaultCard = shadow.getElementById('drawer-vault-card');
   const drawerVaultBadge = shadow.getElementById('drawer-vault-badge');
   const btnResetVaultDrawer = shadow.getElementById('btn-reset-vault-drawer');
@@ -2051,15 +1973,15 @@
     });
   }
 
-  function setDrawerAuth0Status(kind, msg) {
-    if (!drawerAuth0Status) return;
-    drawerAuth0Status.className = 'auth0-status-banner';
+  function setDrawerGmailStatus(kind, msg) {
+    if (!drawerGmailStatus) return;
+    drawerGmailStatus.className = 'gmail-status-banner';
     if (!msg) {
-      drawerAuth0Status.textContent = '';
+      drawerGmailStatus.textContent = '';
       return;
     }
-    if (kind) drawerAuth0Status.classList.add(kind);
-    drawerAuth0Status.textContent = msg;
+    if (kind) drawerGmailStatus.classList.add(kind);
+    drawerGmailStatus.textContent = msg;
   }
 
   function clearDrawerSensitiveMemory() {
@@ -2085,6 +2007,7 @@
     }
     if (inputApiKey) inputApiKey.value = '';
     if (inputBackupKeys) inputBackupKeys.value = '';
+    if (inputGmailPinDrawer) inputGmailPinDrawer.value = '';
   }
 
   function applyVaultStatusUI(status) {
@@ -2107,11 +2030,11 @@
       if (btnResetVaultDrawer) btnResetVaultDrawer.style.display = 'inline-block';
       if (btnClearBackupKeys) btnClearBackupKeys.style.display = 'none';
       if (drawerVaultBadge) {
-        drawerVaultBadge.textContent = `Account lock mismatch: sealed for ${vaultStatus.email || vaultStatus.sub} (active Auth0 user: ${vaultStatus.mismatchEmail || authState.user?.email}). Reset vault to re-seal for this user.`;
+        drawerVaultBadge.textContent = `Account lock mismatch: sealed for ${vaultStatus.email || vaultStatus.id} (active Gmail user: ${vaultStatus.mismatchEmail || authState.user?.email}). Reset vault to re-seal for this account.`;
       }
       inputApiKey.disabled = true;
       inputApiKey.value = '';
-      inputApiKey.placeholder = 'Locked to another Auth0 account';
+      inputApiKey.placeholder = 'Locked to another Gmail account';
       if (inputBackupKeys) {
         inputBackupKeys.disabled = true;
         inputBackupKeys.value = '';
@@ -2122,9 +2045,9 @@
       if (btnClearBackupKeys) {
         btnClearBackupKeys.style.display = vaultStatus.backupCount > 0 ? 'inline-block' : 'none';
       }
-      const displayId = vaultStatus.email || authState.user?.email || authState.user?.sub || 'Auth0 User';
+      const displayId = vaultStatus.email || authState.user?.email || authState.user?.id || 'Gmail User';
       if (drawerVaultBadge) {
-        drawerVaultBadge.textContent = `🔒 Auth0 Bound (${displayId}) • 5 Protocol Locks Active`;
+        drawerVaultBadge.textContent = `🔒 Gmail Bound (${displayId}) • 5 Protocol Locks Active`;
       }
       inputApiKey.disabled = false;
       inputApiKey.value = '';
@@ -2134,7 +2057,7 @@
       if (drawerKeyHint) {
         drawerKeyHint.textContent = vaultStatus.hasKey
           ? 'Key is sealed and never displayed. Leave blank when changing other settings.'
-          : 'Sealed using Auth0 Identity & 5 Protocol Locks. Once locked, never shown again.';
+          : 'Sealed using Gmail Identity & 5 Protocol Locks. Once locked, never shown again.';
       }
       if (inputBackupKeys) {
         inputBackupKeys.disabled = false;
@@ -2153,56 +2076,50 @@
     const wasAuthenticated = Boolean(authState.authenticated);
     authState = nextState;
 
-    if (drawerAuth0CallbackCode) drawerAuth0CallbackCode.textContent = authState.redirectUri || '';
-    if (drawerAuth0LogoutCode) drawerAuth0LogoutCode.textContent = authState.logoutUri || '';
-
-    const showLock = !authState.authenticated || isEditingAuth0DrawerConfig;
-    if (showLock) {
+    if (!authState.authenticated) {
       drawer.classList.add('auth-locked');
       settingsPanel.classList.remove('active');
       brainPanel.classList.remove('active');
-      if (!authState.authenticated && wasAuthenticated) {
+      if (wasAuthenticated) {
         clearDrawerSensitiveMemory();
       }
-      const showSetup = !authState.configured || isEditingAuth0DrawerConfig;
-      if (drawerAuth0SetupForm && drawerAuth0SigninBox) {
-        drawerAuth0SetupForm.style.display = showSetup ? 'flex' : 'none';
-        drawerAuth0SigninBox.style.display = showSetup ? 'none' : 'flex';
-      }
-      if (showSetup && authState.config) {
-        if (inputAuth0DomainDrawer && !inputAuth0DomainDrawer.value) {
-          inputAuth0DomainDrawer.value = authState.config.domain || '';
-        }
-        if (inputAuth0ClientIdDrawer && !inputAuth0ClientIdDrawer.value) {
-          inputAuth0ClientIdDrawer.value = authState.config.clientId || '';
-        }
-        if (inputAuth0AudienceDrawer && !inputAuth0AudienceDrawer.value) {
-          inputAuth0AudienceDrawer.value = authState.config.audience || '';
+
+      if (drawerGmailDetectedPill) {
+        if (authState.chromeEmail) {
+          drawerGmailDetectedPill.style.display = 'block';
+          drawerGmailDetectedPill.textContent = `Chrome Gmail detected: ${authState.chromeEmail}`;
+        } else {
+          drawerGmailDetectedPill.style.display = 'none';
         }
       }
-      if (btnAuth0CancelEditDrawer) {
-        btnAuth0CancelEditDrawer.style.display = authState.configured ? 'inline-block' : 'none';
+      if (drawerGmailPinRow) {
+        drawerGmailPinRow.style.display = authState.chromeSignedIn ? 'none' : 'flex';
       }
-      if (drawerAuth0TenantLabel) {
-        drawerAuth0TenantLabel.textContent = `Tenant: ${authState.config?.domain || ''}`;
+      if (inputGmailEmailDrawer && authState.fallbackEmail && !inputGmailEmailDrawer.value) {
+        inputGmailEmailDrawer.value = authState.fallbackEmail;
       }
-      if (drawerAuth0Subtitle) {
-        drawerAuth0Subtitle.textContent = authState.configured
-          ? 'Authenticate with Auth0 PKCE to unlock Antigravity Copilot and decrypt your Vault.'
-          : 'First-time setup: connect your Auth0 SPA/Native app to protect the entire Copilot.';
+      if (btnGmailResetCredDrawer) {
+        btnGmailResetCredDrawer.style.display = authState.hasFallbackAccount ? 'inline-block' : 'none';
       }
-      if (authState.error && !authState.authenticated) {
-        setDrawerAuth0Status('error', authState.error);
+      if (drawerGmailSubtitle) {
+        drawerGmailSubtitle.textContent =
+          'Sign in with your Gmail account to unlock Antigravity Copilot, Brain Memory, and your API Vault.';
+      }
+      if (authState.error) {
+        setDrawerGmailStatus('error', authState.error);
       }
       if (authState.vaultStatus) applyVaultStatusUI(authState.vaultStatus);
       return;
     }
 
     drawer.classList.remove('auth-locked');
-    setDrawerAuth0Status('', '');
-    const emailLabel = authState.user?.email || authState.user?.sub || 'Auth0 User';
-    if (drawerAuth0UserLabel) {
-      drawerAuth0UserLabel.textContent = `✓ ${authState.user?.name || emailLabel} (${emailLabel})`;
+    setDrawerGmailStatus('', '');
+    if (inputGmailPinDrawer) inputGmailPinDrawer.value = '';
+    const emailLabel = authState.user?.email || authState.user?.id || 'Gmail User';
+    if (drawerGmailUserLabel) {
+      drawerGmailUserLabel.textContent = authState.mode === 'chrome-gmail'
+        ? `✓ ${authState.user?.name || emailLabel} (${emailLabel})`
+        : `✓ ${emailLabel} (Gmail PIN Lock)`;
     }
     if (authState.vaultStatus) {
       applyVaultStatusUI(authState.vaultStatus);
@@ -2242,7 +2159,7 @@
     return false;
   }
 
-  // Load non-secret preferences, drawer width, Auth0 auth state, and encrypted Brain memories
+  // Load non-secret preferences, drawer width, Gmail auth state, and encrypted Brain memories
   if (isExtensionAlive()) {
     try {
       chrome.storage.sync.get(
@@ -2294,8 +2211,8 @@
       updateBrainBadge();
     } else if (area === 'local') {
       if (
-        changes.antigravityAuth0SessionCipher ||
-        changes.antigravityAuth0Config ||
+        changes.antigravityGmailSessionCipher ||
+        changes.antigravityGmailFallbackCred ||
         changes.antigravityVaultMeta ||
         changes.antigravityVaultCipher
       ) {
@@ -2476,65 +2393,24 @@
     refreshAuthState();
   }
 
-  function copyUrlWithDrawerFeedback(text, btn) {
-    if (!text) return;
-    navigator.clipboard?.writeText(text).then(() => {
-      const orig = btn.textContent;
-      btn.textContent = 'Copied!';
-      setTimeout(() => { btn.textContent = orig; }, 1200);
-    }).catch(() => {});
-  }
-
-  btnCopyCallbackDrawer?.addEventListener('click', () =>
-    copyUrlWithDrawerFeedback(authState.redirectUri, btnCopyCallbackDrawer)
-  );
-  btnCopyLogoutDrawer?.addEventListener('click', () =>
-    copyUrlWithDrawerFeedback(authState.logoutUri, btnCopyLogoutDrawer)
-  );
-
-  btnAuth0EditConfigDrawer?.addEventListener('click', () => {
-    isEditingAuth0DrawerConfig = true;
-    setDrawerAuth0Status('', '');
-    applyAuthStateUI(authState);
-  });
-
-  btnAuth0ReconfigDrawer?.addEventListener('click', () => {
-    isEditingAuth0DrawerConfig = true;
-    setDrawerAuth0Status('', '');
-    if (authState.config) {
-      inputAuth0DomainDrawer.value = authState.config.domain || '';
-      inputAuth0ClientIdDrawer.value = authState.config.clientId || '';
-      inputAuth0AudienceDrawer.value = authState.config.audience || '';
-    }
-    applyAuthStateUI(authState);
-  });
-
-  btnAuth0CancelEditDrawer?.addEventListener('click', () => {
-    isEditingAuth0DrawerConfig = false;
-    setDrawerAuth0Status('', '');
-    applyAuthStateUI(authState);
-  });
-
-  function runAuth0DrawerLogin({ withFormConfig = false } = {}) {
+  function runGmailDrawerLogin({ withFallback = false } = {}) {
     if (!isExtensionAlive()) {
       showReloadBanner();
       return;
     }
-    setDrawerAuth0Status('info', 'Launching Auth0 Universal Login...');
-    const activeBtn = withFormConfig ? btnAuth0SaveSigninDrawer : btnAuth0SigninDrawer;
+    setDrawerGmailStatus('info', 'Signing in with Gmail...');
+    const activeBtn = withFallback ? btnGmailPinSigninDrawer : btnGmailSigninDrawer;
     const origText = activeBtn?.textContent || '';
     if (activeBtn) {
       activeBtn.disabled = true;
-      activeBtn.textContent = 'Opening Auth0...';
+      activeBtn.textContent = 'Signing in...';
     }
 
-    const payload = { type: 'AUTH0_LOGIN' };
-    if (withFormConfig) {
-      payload.config = {
-        domain: inputAuth0DomainDrawer?.value || '',
-        clientId: inputAuth0ClientIdDrawer?.value || '',
-        audience: inputAuth0AudienceDrawer?.value || ''
-      };
+    const payload = { type: 'GMAIL_LOGIN' };
+    if (withFallback) {
+      payload.email = inputGmailEmailDrawer?.value || '';
+      payload.pin = inputGmailPinDrawer?.value || '';
+      if (inputGmailPinDrawer) inputGmailPinDrawer.value = '';
     }
 
     try {
@@ -2544,15 +2420,23 @@
           activeBtn.textContent = origText;
         }
         if (chrome.runtime.lastError || !resp) {
-          setDrawerAuth0Status('error', 'Could not reach extension service worker for Auth0 login.');
+          setDrawerGmailStatus('error', 'Could not reach extension service worker for Gmail sign-in.');
           return;
         }
         if (!resp.ok) {
-          setDrawerAuth0Status('error', resp.error || 'Auth0 sign-in failed.');
+          if (resp.needsChromeSignIn && drawerGmailPinRow) {
+            drawerGmailPinRow.style.display = 'flex';
+          }
+          if (resp.fallbackEmail && inputGmailEmailDrawer && !inputGmailEmailDrawer.value) {
+            inputGmailEmailDrawer.value = resp.fallbackEmail;
+          }
+          if (resp.hasFallbackAccount && btnGmailResetCredDrawer) {
+            btnGmailResetCredDrawer.style.display = 'inline-block';
+          }
+          setDrawerGmailStatus('error', resp.error || 'Gmail sign-in failed.');
           return;
         }
-        isEditingAuth0DrawerConfig = false;
-        setDrawerAuth0Status('', '');
+        setDrawerGmailStatus('', '');
         if (resp.state) applyAuthStateUI(resp.state);
         else refreshAuthState();
         chatTextarea.focus();
@@ -2566,21 +2450,30 @@
     }
   }
 
-  btnAuth0SigninDrawer?.addEventListener('click', () => runAuth0DrawerLogin({ withFormConfig: false }));
-  btnAuth0SaveSigninDrawer?.addEventListener('click', () => runAuth0DrawerLogin({ withFormConfig: true }));
+  btnGmailSigninDrawer?.addEventListener('click', () => runGmailDrawerLogin({ withFallback: false }));
+  btnGmailPinSigninDrawer?.addEventListener('click', () => runGmailDrawerLogin({ withFallback: true }));
 
-  btnAuth0SignoutDrawer?.addEventListener('click', () => {
+  btnGmailResetCredDrawer?.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'RESET_VAULT', includeFallbackCred: true }, (resp) => {
+      if (chrome.runtime.lastError || !resp?.ok) return;
+      if (inputGmailEmailDrawer) inputGmailEmailDrawer.value = '';
+      if (inputGmailPinDrawer) inputGmailPinDrawer.value = '';
+      if (resp.state) applyAuthStateUI(resp.state);
+      setDrawerGmailStatus('info', 'Profile Gmail credential and vault reset.');
+    });
+  });
+
+  btnGmailSignoutDrawer?.addEventListener('click', () => {
     if (!isExtensionAlive()) {
       showReloadBanner();
       return;
     }
-    chrome.runtime.sendMessage({ type: 'AUTH0_LOGOUT' }, (resp) => {
+    chrome.runtime.sendMessage({ type: 'GMAIL_LOGOUT' }, (resp) => {
       if (chrome.runtime.lastError || !resp?.ok) return;
-      isEditingAuth0DrawerConfig = false;
       clearDrawerSensitiveMemory();
       if (resp.state) applyAuthStateUI(resp.state);
       else refreshAuthState();
-      setDrawerAuth0Status('info', 'Signed out of Auth0 and locked Copilot.');
+      setDrawerGmailStatus('info', 'Signed out of Gmail and locked Copilot.');
     });
   });
 
@@ -2591,7 +2484,7 @@
       if (inputBackupKeys) inputBackupKeys.value = '';
       if (resp.state) applyAuthStateUI(resp.state);
       else applyVaultStatusUI(resp.status);
-      setSettingsKeyStatus('info', 'API Key Vault reset for this Auth0 account.');
+      setSettingsKeyStatus('info', 'API Key Vault reset for this Gmail account.');
     });
   });
   btnClearBackupKeys?.addEventListener('click', () => {
@@ -4048,8 +3941,8 @@
     const isAuthIssue =
       status === 401 ||
       status === 403 ||
-      (status === 400 && /api key|oauth|auth0|authentication|sealed/i.test(errorMessage || '')) ||
-      /\(401\)|\(403\)|API key not valid|Missing Gemini API Key|Account lock|Auth0|sealed yet/i.test(errorMessage || '');
+      (status === 400 && /api key|oauth|gmail|authentication|sealed/i.test(errorMessage || '')) ||
+      /\(401\)|\(403\)|API key not valid|Missing Gemini API Key|Account lock|Gmail|sealed yet/i.test(errorMessage || '');
     const isRateLimit = status === 429;
 
     const actionsHtml = isAuthIssue

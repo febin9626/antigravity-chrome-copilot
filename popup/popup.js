@@ -45,31 +45,23 @@ document.addEventListener('DOMContentLoaded', () => {
   const statusIndicator = document.getElementById('status-indicator');
   const statusText = document.getElementById('status-text');
 
-  // Auth0 Gate Elements
-  const auth0LockedView = document.getElementById('popup-auth0-locked-view');
-  const auth0Subtitle = document.getElementById('popup-auth0-subtitle');
-  const auth0SigninBox = document.getElementById('popup-auth0-signin-box');
-  const auth0TenantLabel = document.getElementById('popup-auth0-tenant-label');
-  const btnAuth0Signin = document.getElementById('btn-auth0-signin-popup');
-  const btnAuth0EditConfig = document.getElementById('btn-auth0-edit-config-popup');
-  const auth0SetupForm = document.getElementById('popup-auth0-setup-form');
-  const inputAuth0Domain = document.getElementById('popup-auth0-domain');
-  const inputAuth0ClientId = document.getElementById('popup-auth0-client-id');
-  const inputAuth0Audience = document.getElementById('popup-auth0-audience');
-  const auth0CallbackCode = document.getElementById('popup-auth0-callback-url');
-  const auth0LogoutCode = document.getElementById('popup-auth0-logout-url');
-  const btnCopyCallback = document.getElementById('btn-copy-callback-popup');
-  const btnCopyLogout = document.getElementById('btn-copy-logout-popup');
-  const btnAuth0SaveSignin = document.getElementById('btn-auth0-save-signin-popup');
-  const btnAuth0CancelEdit = document.getElementById('btn-auth0-cancel-edit-popup');
+  // Gmail Auth Gate Elements
+  const gmailLockedView = document.getElementById('popup-gmail-locked-view');
+  const gmailSubtitle = document.getElementById('popup-gmail-subtitle');
+  const gmailDetectedPill = document.getElementById('popup-gmail-detected-pill');
+  const btnGmailSignin = document.getElementById('btn-gmail-signin-popup');
+  const gmailPinRow = document.getElementById('popup-gmail-pin-row');
+  const inputGmailEmail = document.getElementById('popup-gmail-email-input');
+  const inputGmailPin = document.getElementById('popup-gmail-pin-input');
+  const btnGmailPinSignin = document.getElementById('btn-gmail-pin-signin-popup');
+  const btnGmailResetCred = document.getElementById('btn-gmail-reset-cred-popup');
 
   // Protected Content Elements
   const protectedContent = document.getElementById('popup-protected-content');
-  const auth0Avatar = document.getElementById('popup-auth0-avatar');
-  const auth0UserName = document.getElementById('popup-auth0-user-name');
-  const auth0UserEmail = document.getElementById('popup-auth0-user-email');
-  const btnAuth0Reconfig = document.getElementById('btn-auth0-reconfig-popup');
-  const btnAuth0Signout = document.getElementById('btn-auth0-signout-popup');
+  const gmailAvatar = document.getElementById('popup-gmail-avatar');
+  const gmailUserName = document.getElementById('popup-gmail-user-name');
+  const gmailUserEmail = document.getElementById('popup-gmail-user-email');
+  const btnGmailSignout = document.getElementById('btn-gmail-signout-popup');
 
   const inputApiKey = document.getElementById('popup-api-key');
   const selectModel = document.getElementById('popup-model');
@@ -91,15 +83,16 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnSummarizeTab = document.getElementById('btn-summarize-tab');
 
   let authState = {
-    configured: false,
     authenticated: false,
+    mode: '',
     user: null,
-    config: null,
-    redirectUri: '',
-    logoutUri: '',
+    chromeSignedIn: false,
+    chromeEmail: '',
+    hasFallbackAccount: false,
+    fallbackEmail: '',
+    error: '',
     vaultStatus: { bound: false, accountMatch: false, email: '', hasKey: false, backupCount: 0 }
   };
-  let isEditingAuth0Config = false;
 
   function applyModelToUI(modelValue) {
     if (KNOWN_MODELS.includes(modelValue)) {
@@ -130,7 +123,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } else if (ready) {
       statusIndicator.classList.remove('error');
       statusIndicator.classList.add('ready');
-      statusText.textContent = 'Auth0 Verified & Sealed';
+      statusText.textContent = 'Gmail Verified & Sealed';
     } else {
       statusIndicator.classList.remove('ready', 'error');
       statusText.textContent = 'API Key Required';
@@ -191,10 +184,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (vStatus.bound && !vStatus.accountMatch) {
       vaultCard?.classList.add('mismatch');
       btnResetVault.style.display = 'inline-block';
-      vaultBadge.textContent = `Account mismatch: vault belongs to ${vStatus.email || vStatus.sub}, not ${vStatus.mismatchEmail || authState.user?.email}. Reset vault to re-seal for this Auth0 user.`;
+      vaultBadge.textContent = `Account mismatch: vault belongs to ${vStatus.email || vStatus.id}, not ${vStatus.mismatchEmail || authState.user?.email}. Reset vault to re-seal for this Gmail user.`;
       inputApiKey.disabled = true;
       inputApiKey.value = '';
-      inputApiKey.placeholder = 'Vault locked for another Auth0 user';
+      inputApiKey.placeholder = 'Vault locked for another Gmail user';
       updateStatus(false, 'Account Mismatch');
       return;
     }
@@ -203,8 +196,8 @@ document.addEventListener('DOMContentLoaded', () => {
     btnResetVault.style.display = vStatus.hasKey ? 'inline-block' : 'none';
     inputApiKey.disabled = false;
     inputApiKey.value = '';
-    const displayId = vStatus.email || authState.user?.email || authState.user?.sub || 'Auth0 User';
-    vaultBadge.textContent = `🔒 Auth0 Bound (${displayId}) • 5 Protocol Locks Active`;
+    const displayId = vStatus.email || authState.user?.email || authState.user?.id || 'Gmail User';
+    vaultBadge.textContent = `🔒 Gmail Bound (${displayId}) • 5 Protocol Locks Active`;
 
     if (vStatus.hasKey) {
       inputApiKey.placeholder = '•••••••••••••••••••• (Sealed — enter only to replace)';
@@ -217,7 +210,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } else {
       inputApiKey.placeholder = 'Paste Gemini API key (write-only, never displayed)';
       if (keyHint) {
-        keyHint.textContent = 'Protected by Auth0 Identity & 5 Protocol Locks. Once saved, your key is never revealed.';
+        keyHint.textContent = 'Protected by Gmail Identity & 5 Protocol Locks. Once saved, your key is never revealed.';
       }
       updateStatus(false);
     }
@@ -227,57 +220,49 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!nextState) return;
     authState = nextState;
 
-    if (auth0CallbackCode) auth0CallbackCode.textContent = authState.redirectUri || '';
-    if (auth0LogoutCode) auth0LogoutCode.textContent = authState.logoutUri || '';
-
-    const showSetup = !authState.configured || isEditingAuth0Config;
-    if (!authState.authenticated || isEditingAuth0Config) {
-      auth0LockedView.style.display = 'flex';
+    if (!authState.authenticated) {
+      gmailLockedView.style.display = 'flex';
       protectedContent.style.display = 'none';
 
-      if (showSetup) {
-        auth0SigninBox.style.display = 'none';
-        auth0SetupForm.style.display = 'flex';
-        if (authState.config) {
-          if (inputAuth0Domain && !inputAuth0Domain.value) inputAuth0Domain.value = authState.config.domain || '';
-          if (inputAuth0ClientId && !inputAuth0ClientId.value) inputAuth0ClientId.value = authState.config.clientId || '';
-          if (inputAuth0Audience && !inputAuth0Audience.value) inputAuth0Audience.value = authState.config.audience || '';
-        }
-        if (btnAuth0CancelEdit) {
-          btnAuth0CancelEdit.style.display = authState.configured ? 'inline-block' : 'none';
-        }
-        if (auth0Subtitle) {
-          auth0Subtitle.textContent = authState.configured
-            ? 'Update your Auth0 SPA/Native application credentials and re-authenticate.'
-            : 'First-time setup: connect your Auth0 tenant to lock the entire Copilot.';
-        }
-      } else {
-        auth0SetupForm.style.display = 'none';
-        auth0SigninBox.style.display = 'flex';
-        if (auth0TenantLabel) {
-          auth0TenantLabel.textContent = `Tenant: ${authState.config?.domain || ''}`;
-        }
-        if (auth0Subtitle) {
-          auth0Subtitle.textContent = authState.error || 'Sign in with Auth0 PKCE to unlock Copilot, Brain Memory, and your API Vault.';
+      if (gmailDetectedPill) {
+        if (authState.chromeEmail) {
+          gmailDetectedPill.style.display = 'block';
+          gmailDetectedPill.textContent = `Chrome Gmail detected: ${authState.chromeEmail}`;
+        } else {
+          gmailDetectedPill.style.display = 'none';
         }
       }
+      if (gmailPinRow) {
+        gmailPinRow.style.display = authState.chromeSignedIn ? 'none' : 'flex';
+      }
+      if (inputGmailEmail && authState.fallbackEmail && !inputGmailEmail.value) {
+        inputGmailEmail.value = authState.fallbackEmail;
+      }
+      if (btnGmailResetCred) {
+        btnGmailResetCred.style.display = authState.hasFallbackAccount ? 'inline-block' : 'none';
+      }
+      if (gmailSubtitle) {
+        gmailSubtitle.textContent = authState.error
+          || 'Sign in with your Gmail account to unlock Copilot, Brain Memory, and your API Vault.';
+      }
 
-      updateStatus(false, authState.configured ? 'Auth0 Sign-In Required' : 'Auth0 Setup Required');
+      updateStatus(false, 'Gmail Sign-In Required');
       refreshBrainCount();
       return;
     }
 
-    auth0LockedView.style.display = 'none';
+    gmailLockedView.style.display = 'none';
     protectedContent.style.display = 'block';
+    if (inputGmailPin) inputGmailPin.value = '';
 
-    const displayName = authState.user?.name || authState.user?.email || 'Auth0 User';
-    const displayEmail = authState.user?.email || authState.user?.sub || '';
-    if (auth0Avatar) auth0Avatar.textContent = displayName.trim().charAt(0).toUpperCase() || 'A';
-    if (auth0UserName) auth0UserName.textContent = displayName;
-    if (auth0UserEmail) {
-      auth0UserEmail.textContent = authState.user?.email_verified
+    const displayName = authState.user?.name || authState.user?.email || 'Gmail User';
+    const displayEmail = authState.user?.email || authState.user?.id || '';
+    if (gmailAvatar) gmailAvatar.textContent = displayName.trim().charAt(0).toUpperCase() || 'G';
+    if (gmailUserName) gmailUserName.textContent = displayName;
+    if (gmailUserEmail) {
+      gmailUserEmail.textContent = authState.mode === 'chrome-gmail'
         ? `${displayEmail} ✓`
-        : displayEmail;
+        : `${displayEmail} (PIN Lock)`;
     }
 
     applyVaultStatusUI(authState.vaultStatus);
@@ -292,7 +277,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Load non-secret preferences & Auth0/Vault status (never loads keys or tokens)
+  // Load non-secret preferences & Gmail/Vault status (never loads keys or PINs)
   chrome.storage.sync.get(
     ['model', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
     (res) => {
@@ -312,8 +297,8 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;
       if (
-        changes.antigravityAuth0SessionCipher ||
-        changes.antigravityAuth0Config ||
+        changes.antigravityGmailSessionCipher ||
+        changes.antigravityGmailFallbackCred ||
         changes.antigravityVaultMeta ||
         changes.antigravityVaultCipher
       ) {
@@ -324,55 +309,18 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function copyUrlWithFeedback(text, btn) {
-    if (!text) return;
-    navigator.clipboard?.writeText(text).then(() => {
-      const orig = btn.textContent;
-      btn.textContent = 'Copied!';
-      setTimeout(() => { btn.textContent = orig; }, 1200);
-    }).catch(() => {});
-  }
-
-  btnCopyCallback?.addEventListener('click', () => copyUrlWithFeedback(authState.redirectUri, btnCopyCallback));
-  btnCopyLogout?.addEventListener('click', () => copyUrlWithFeedback(authState.logoutUri, btnCopyLogout));
-
-  btnAuth0EditConfig?.addEventListener('click', () => {
-    isEditingAuth0Config = true;
+  function runGmailLogin({ withFallback = false } = {}) {
     showNotice('');
-    applyAuthStateUI(authState);
-  });
-
-  btnAuth0Reconfig?.addEventListener('click', () => {
-    isEditingAuth0Config = true;
-    showNotice('');
-    if (authState.config) {
-      inputAuth0Domain.value = authState.config.domain || '';
-      inputAuth0ClientId.value = authState.config.clientId || '';
-      inputAuth0Audience.value = authState.config.audience || '';
-    }
-    applyAuthStateUI(authState);
-  });
-
-  btnAuth0CancelEdit?.addEventListener('click', () => {
-    isEditingAuth0Config = false;
-    showNotice('');
-    applyAuthStateUI(authState);
-  });
-
-  function runAuth0Login({ withFormConfig = false } = {}) {
-    showNotice('');
-    const activeBtn = withFormConfig ? btnAuth0SaveSignin : btnAuth0Signin;
+    const activeBtn = withFallback ? btnGmailPinSignin : btnGmailSignin;
     const origText = activeBtn.textContent;
     activeBtn.disabled = true;
-    activeBtn.textContent = 'Opening Auth0 Login...';
+    activeBtn.textContent = 'Signing in...';
 
-    const payload = { type: 'AUTH0_LOGIN' };
-    if (withFormConfig) {
-      payload.config = {
-        domain: inputAuth0Domain?.value || '',
-        clientId: inputAuth0ClientId?.value || '',
-        audience: inputAuth0Audience?.value || ''
-      };
+    const payload = { type: 'GMAIL_LOGIN' };
+    if (withFallback) {
+      payload.email = inputGmailEmail?.value || '';
+      payload.pin = inputGmailPin?.value || '';
+      if (inputGmailPin) inputGmailPin.value = '';
     }
 
     chrome.runtime.sendMessage(payload, (resp) => {
@@ -380,37 +328,54 @@ document.addEventListener('DOMContentLoaded', () => {
       activeBtn.textContent = origText;
 
       if (chrome.runtime.lastError || !resp) {
-        showNotice('Could not reach extension service worker for Auth0 login.', true);
+        showNotice('Could not reach extension service worker for Gmail sign-in.', true);
         return;
       }
       if (!resp.ok) {
-        showNotice(resp.error || 'Auth0 sign-in failed.', true);
+        if (resp.needsChromeSignIn && gmailPinRow) {
+          gmailPinRow.style.display = 'flex';
+        }
+        if (resp.fallbackEmail && inputGmailEmail && !inputGmailEmail.value) {
+          inputGmailEmail.value = resp.fallbackEmail;
+        }
+        if (resp.hasFallbackAccount && btnGmailResetCred) {
+          btnGmailResetCred.style.display = 'inline-block';
+        }
+        showNotice(resp.error || 'Gmail sign-in failed.', true);
         return;
       }
-      isEditingAuth0Config = false;
       if (resp.state) applyAuthStateUI(resp.state);
       else refreshAuthState();
-      showToastMessage('Signed in with Auth0!', 2500);
+      showToastMessage('Signed in with Gmail!', 2500);
     });
   }
 
-  btnAuth0Signin?.addEventListener('click', () => runAuth0Login({ withFormConfig: false }));
-  btnAuth0SaveSignin?.addEventListener('click', () => runAuth0Login({ withFormConfig: true }));
+  btnGmailSignin?.addEventListener('click', () => runGmailLogin({ withFallback: false }));
+  btnGmailPinSignin?.addEventListener('click', () => runGmailLogin({ withFallback: true }));
 
-  btnAuth0Signout?.addEventListener('click', () => {
+  btnGmailResetCred?.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'RESET_VAULT', includeFallbackCred: true }, (resp) => {
+      if (chrome.runtime.lastError || !resp?.ok) return;
+      if (inputGmailEmail) inputGmailEmail.value = '';
+      if (inputGmailPin) inputGmailPin.value = '';
+      if (resp.state) applyAuthStateUI(resp.state);
+      showNotice('Profile credential and vault reset cleanly.', false);
+    });
+  });
+
+  btnGmailSignout?.addEventListener('click', () => {
     showNotice('');
-    btnAuth0Signout.disabled = true;
-    chrome.runtime.sendMessage({ type: 'AUTH0_LOGOUT' }, (resp) => {
-      btnAuth0Signout.disabled = false;
+    btnGmailSignout.disabled = true;
+    chrome.runtime.sendMessage({ type: 'GMAIL_LOGOUT' }, (resp) => {
+      btnGmailSignout.disabled = false;
       inputApiKey.value = '';
       if (chrome.runtime.lastError || !resp?.ok) {
         showNotice(resp?.error || 'Could not sign out cleanly.', true);
         return;
       }
-      isEditingAuth0Config = false;
       if (resp.state) applyAuthStateUI(resp.state);
       else refreshAuthState();
-      showToastMessage('Signed out of Auth0 & locked vault.', 2200);
+      showToastMessage('Signed out of Gmail & locked vault.', 2200);
     });
   });
 
@@ -420,7 +385,7 @@ document.addEventListener('DOMContentLoaded', () => {
       inputApiKey.value = '';
       if (resp.state) applyAuthStateUI(resp.state);
       else applyVaultStatusUI(resp.status);
-      showNotice('API Key Vault reset for this Auth0 user.', false);
+      showNotice('API Key Vault reset for this Gmail account.', false);
     });
   });
 
@@ -434,13 +399,13 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Verify & Seal API key inside Auth0-bound 5-Protocol Vault (key wiped immediately from DOM input)
+  // Verify & Seal API key inside Gmail-bound 5-Protocol Vault (key wiped immediately from DOM input)
   btnSave.addEventListener('click', () => {
     const newKey = normalizeApiKey(inputApiKey.value);
     inputApiKey.value = '';
 
     if (!authState.authenticated) {
-      showNotice('Sign in with Auth0 first to unlock settings and seal API keys.', true);
+      showNotice('Sign in with Gmail first to unlock settings and seal API keys.', true);
       return;
     }
 
@@ -504,7 +469,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (resp.networkWarning) {
           showNotice(resp.networkWarning, true);
         }
-        showToastMessage('Key verified & sealed with Auth0 5-Protocol Locks!', 2500);
+        showToastMessage('Key verified & sealed with Gmail 5-Protocol Locks!', 2500);
       });
     });
   });

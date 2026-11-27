@@ -21,64 +21,40 @@
       </div>
     </header>
 
-    <div id="popup-auth0-locked-view" class="auth0-locked-view">
-      <div class="auth0-lock-header">
-        <div class="auth0-shield">🔐</div>
+    <div id="popup-gmail-locked-view" class="gmail-locked-view">
+      <div class="gmail-lock-header">
+        <div class="gmail-shield">✉️</div>
         <div>
-          <div class="auth0-lock-title">Protected by Auth0</div>
-          <div id="popup-auth0-subtitle" class="auth0-lock-sub">Sign in with Auth0 PKCE to unlock Copilot, Brain Memory, and your API Vault.</div>
+          <div class="gmail-lock-title">Protected by Gmail</div>
+          <div id="popup-gmail-subtitle" class="gmail-lock-sub">Sign in with your Gmail account to unlock Copilot, Brain Memory, and your API Vault.</div>
         </div>
       </div>
 
-      <div id="popup-auth0-signin-box" class="auth0-signin-box" style="display: none;">
-        <div id="popup-auth0-tenant-label" class="auth0-tenant-pill"></div>
-        <button type="button" id="btn-auth0-signin-popup" class="btn-bind">🔐 Sign In with Auth0</button>
-        <button type="button" id="btn-auth0-edit-config-popup" class="btn-secondary-sm">Configure Auth0 Tenant</button>
-      </div>
+      <div id="popup-gmail-detected-pill" class="gmail-detected-pill" style="display: none;"></div>
+      <button type="button" id="btn-gmail-signin-popup" class="btn-bind">✉️ Sign In with Gmail</button>
 
-      <div id="popup-auth0-setup-form" class="auth0-setup-form" style="display: none;">
-        <div class="form-group">
-          <label for="popup-auth0-domain" class="form-label">Auth0 Tenant Domain</label>
-          <input type="text" id="popup-auth0-domain" class="form-input" placeholder="your-tenant.us.auth0.com" spellcheck="false" autocomplete="off">
-        </div>
-        <div class="form-group">
-          <label for="popup-auth0-client-id" class="form-label">Auth0 Client ID (SPA / Native, Auth Method: None)</label>
-          <input type="text" id="popup-auth0-client-id" class="form-input" placeholder="Paste Auth0 Application Client ID" spellcheck="false" autocomplete="off">
-        </div>
-        <div class="form-group">
-          <label for="popup-auth0-audience" class="form-label">API Audience (Optional)</label>
-          <input type="text" id="popup-auth0-audience" class="form-input" placeholder="https://api.example.com (optional)" spellcheck="false" autocomplete="off">
-        </div>
-        <div class="auth0-url-box">
-          <div class="auth0-url-title">Add to Auth0 Dashboard → Allowed Callback & Logout URLs:</div>
-          <div class="auth0-url-row">
-            <code id="popup-auth0-callback-url" class="auth0-url-code"></code>
-            <button type="button" id="btn-copy-callback-popup" class="btn-copy-mini">Copy</button>
-          </div>
-          <div class="auth0-url-row" style="margin-top: 4px;">
-            <code id="popup-auth0-logout-url" class="auth0-url-code"></code>
-            <button type="button" id="btn-copy-logout-popup" class="btn-copy-mini">Copy</button>
-          </div>
-        </div>
-        <div class="auth0-form-actions">
-          <button type="button" id="btn-auth0-save-signin-popup" class="btn-bind">Save & Sign In with Auth0</button>
-          <button type="button" id="btn-auth0-cancel-edit-popup" class="btn-secondary-sm" style="display: none;">Cancel</button>
+      <div id="popup-gmail-pin-row" class="gmail-pin-form" style="display: none;">
+        <div class="gmail-pin-caption">Chrome profile not signed in? Use Gmail + Lock PIN:</div>
+        <input type="email" id="popup-gmail-email-input" class="form-input" placeholder="Your Gmail (e.g. name@gmail.com)" spellcheck="false" autocomplete="email">
+        <input type="password" id="popup-gmail-pin-input" class="form-input" placeholder="Lock PIN / passphrase (min 4 chars)" autocomplete="off">
+        <div class="gmail-pin-actions">
+          <button type="button" id="btn-gmail-pin-signin-popup" class="btn-bind" style="flex: 1;">Unlock with Gmail & PIN</button>
+          <button type="button" id="btn-gmail-reset-cred-popup" class="btn-reset-vault" style="display: none;">Reset</button>
         </div>
       </div>
     </div>
 
     <div id="popup-protected-content" style="display: none;">
-      <div id="popup-auth0-session-card" class="auth0-session-card">
-        <div class="auth0-user-row">
-          <div id="popup-auth0-avatar" class="auth0-avatar">A</div>
-          <div class="auth0-user-meta">
-            <div id="popup-auth0-user-name" class="auth0-user-name">Authenticated User</div>
-            <div id="popup-auth0-user-email" class="auth0-user-email"></div>
+      <div id="popup-gmail-session-card" class="gmail-session-card">
+        <div class="gmail-user-row">
+          <div id="popup-gmail-avatar" class="gmail-avatar">G</div>
+          <div class="gmail-user-meta">
+            <div id="popup-gmail-user-name" class="gmail-user-name">Gmail User</div>
+            <div id="popup-gmail-user-email" class="gmail-user-email"></div>
           </div>
         </div>
-        <div class="auth0-session-actions">
-          <button type="button" id="btn-auth0-reconfig-popup" class="btn-secondary-sm">Tenant</button>
-          <button type="button" id="btn-auth0-signout-popup" class="btn-reset-vault">Sign Out</button>
+        <div class="gmail-session-actions">
+          <button type="button" id="btn-gmail-signout-popup" class="btn-reset-vault">Sign Out</button>
         </div>
       </div>
 
@@ -97,7 +73,7 @@
 
       <div class="form-section">
         <div id="popup-vault-card" class="vault-card">
-          <div id="popup-vault-badge" class="vault-badge">Checking Auth0 vault lock...</div>
+          <div id="popup-vault-badge" class="vault-badge">Checking Gmail vault lock...</div>
           <button type="button" id="btn-reset-vault-popup" class="btn-reset-vault" style="display: none;">Reset API Key Vault</button>
         </div>
 
@@ -109,7 +85,7 @@
           <div class="input-wrapper">
             <input type="password" id="popup-api-key" placeholder="Paste Gemini key (never displayed after lock)" spellcheck="false" autocomplete="off">
           </div>
-          <div id="popup-key-hint" class="key-hint">Protected by Auth0 Identity & 5 Protocol Locks. Once saved, the key is never revealed.</div>
+          <div id="popup-key-hint" class="key-hint">Protected by Gmail Identity & 5 Protocol Locks. Once saved, the key is never revealed.</div>
         </div>
 
         <div class="form-group">

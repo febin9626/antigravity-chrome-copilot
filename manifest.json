@@ -2,13 +2,14 @@
   "manifest_version": 3,
   "name": "Antigravity On-Screen Copilot",
   "version": "1.0.0",
-  "description": "Floating AI assistant overlay for Chrome protected by Auth0 PKCE authentication and a 5-Protocol Cryptographic Vault.",
+  "description": "Floating AI assistant overlay for Chrome protected by Gmail Authentication and a 5-Protocol Cryptographic Vault.",
   "permissions": [
     "storage",
     "activeTab",
     "scripting",
     "contextMenus",
-    "identity"
+    "identity",
+    "identity.email"
   ],
   "host_permissions": [
     "https://generativelanguage.googleapis.com/*",
