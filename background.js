@@ -237,7 +237,8 @@ async function parseGeminiError(response) {
 }
 
 function formatGeminiError(status, detail, reason = '') {
-  const base = `Gemini API error (${status}): ${detail || 'Request failed'}`;
+  const safeDetail = redactSecrets(detail || 'Request failed');
+  const base = `Gemini API error (${status}): ${safeDetail}`;
   if (status === 401 || reason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' || reason === 'CREDENTIALS_MISSING') {
     return `${base} — Verify that: (1) you copied an active key from Google AI Studio (aistudio.google.com/api-keys), not an expired/revoked key, OAuth token, or Vertex AI-only key; (2) if restricted in Google Cloud Console, allow "Generative Language API" (not "Gemini API").`;
   }
@@ -250,6 +251,595 @@ function formatGeminiError(status, detail, reason = '') {
   return base;
 }
 
+// ============================================================================
+// 5-PROTOCOL CRYPTOGRAPHIC KEY VAULT & GOOGLE ACCOUNT BINDING
+// Keys never touch content scripts, sync storage, error output, or UI fields.
+// Lock 1: Write-only memory scrub & sync purge (no display, no sync plaintext)
+// Lock 2: Non-extractable AES-256-GCM Master CryptoKey stored in IndexedDB
+// Lock 3: PBKDF2-SHA256 (120k iter) identity derivation bound to Google account
+// Lock 4: Dual-layer AES-256-GCM authenticated encryption with AAD binding
+// Lock 5: Constant-time HMAC-SHA256 integrity seal + Chrome account lock gate
+// ============================================================================
+
+const VAULT_META_KEY = 'antigravityVaultMeta';
+const VAULT_CIPHER_KEY = 'antigravityVaultCipher';
+const VAULT_IDB_NAME = 'antigravity_security_vault_v1';
+const VAULT_IDB_STORE = 'master_keys';
+const VAULT_IDB_RECORD = 'device_master_key';
+const VAULT_PBKDF2_ITERATIONS = 120000;
+
+function redactSecrets(text) {
+  return String(text || '')
+    .replace(/\bAIza[0-9A-Za-z_-]{10,}\b/g, '[REDACTED_KEY]')
+    .replace(/\bAQ\.[0-9A-Za-z._-]{10,}\b/g, '[REDACTED_KEY]')
+    .replace(/\bya29\.[0-9A-Za-z._-]{10,}\b/g, '[REDACTED_TOKEN]');
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function constantTimeEqual(a, b) {
+  if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array) || a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+function storageGet(area, keys) {
+  return new Promise((resolve) => {
+    try {
+      const store = chrome.storage?.[area];
+      if (!store?.get) return resolve({});
+      store.get(keys, (res) => {
+        if (chrome.runtime?.lastError || !res) resolve({});
+        else resolve(res);
+      });
+    } catch {
+      resolve({});
+    }
+  });
+}
+
+function storageSet(area, obj) {
+  return new Promise((resolve, reject) => {
+    try {
+      const store = chrome.storage?.[area];
+      if (!store?.set) return resolve();
+      store.set(obj, () => {
+        if (chrome.runtime?.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+        } else {
+          resolve();
+        }
+      });
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function storageRemove(area, keys) {
+  return new Promise((resolve) => {
+    try {
+      const store = chrome.storage?.[area];
+      if (!store?.remove) return resolve();
+      store.remove(keys, () => resolve());
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function openVaultIdb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      return reject(new Error('IndexedDB is unavailable in this environment.'));
+    }
+    const req = indexedDB.open(VAULT_IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(VAULT_IDB_STORE)) {
+        db.createObjectStore(VAULT_IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Failed to open security vault database.'));
+  });
+}
+
+async function getOrCreateDeviceMasterKey(createIfMissing = false) {
+  const db = await openVaultIdb();
+  try {
+    const existing = await new Promise((resolve, reject) => {
+      const tx = db.transaction(VAULT_IDB_STORE, 'readonly');
+      const req = tx.objectStore(VAULT_IDB_STORE).get(VAULT_IDB_RECORD);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error || new Error('Failed to read master key.'));
+    });
+    if (existing) return existing;
+    if (!createIfMissing) return null;
+
+    const generated = await crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(VAULT_IDB_STORE, 'readwrite');
+      const req = tx.objectStore(VAULT_IDB_STORE).put(generated, VAULT_IDB_RECORD);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error || new Error('Failed to persist master key.'));
+    });
+    return generated;
+  } finally {
+    try { db.close(); } catch {}
+  }
+}
+
+async function clearDeviceMasterKey() {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openVaultIdb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(VAULT_IDB_STORE, 'readwrite');
+      const req = tx.objectStore(VAULT_IDB_STORE).delete(VAULT_IDB_RECORD);
+      req.onsuccess = () => resolve();
+      req.onerror = () => resolve();
+    });
+    db.close();
+  } catch {
+    // Ignore IDB clear errors on reset
+  }
+}
+
+function getCurrentChromeAccount() {
+  return new Promise((resolve) => {
+    try {
+      if (!chrome.identity?.getProfileUserInfo) {
+        resolve({ email: '', id: '' });
+        return;
+      }
+      chrome.identity.getProfileUserInfo({ accountStatus: 'ANY' }, (info) => {
+        if (chrome.runtime?.lastError || !info) {
+          resolve({ email: '', id: '' });
+        } else {
+          resolve({
+            email: (info.email || '').trim(),
+            id: (info.id || '').trim()
+          });
+        }
+      });
+    } catch {
+      resolve({ email: '', id: '' });
+    }
+  });
+}
+
+function checkAccountMatch(meta, chromeUser) {
+  if (!meta || !meta.email) {
+    return { match: false, reason: 'not_bound' };
+  }
+  if (meta.mode === 'chrome-identity' && chromeUser) {
+    const idMismatch = Boolean(chromeUser.id && meta.id && chromeUser.id !== meta.id);
+    const emailMismatch = Boolean(
+      chromeUser.email && meta.email && chromeUser.email.toLowerCase() !== meta.email.toLowerCase()
+    );
+    if (idMismatch || emailMismatch) {
+      return {
+        match: false,
+        reason: 'mismatch',
+        currentEmail: chromeUser.email || 'different Chrome account'
+      };
+    }
+  }
+  return { match: true };
+}
+
+function buildVaultAad(meta) {
+  const extId = chrome.runtime?.id || 'antigravity-local';
+  return new TextEncoder().encode(`AGY-LOCK-V1|${extId}|${meta.id || ''}|${meta.email.toLowerCase()}`);
+}
+
+async function deriveIdentityProtocolKeys(meta, saltBytes) {
+  const extId = chrome.runtime?.id || 'antigravity-local';
+  const material = `${extId}::${meta.id || ''}::${meta.email.toLowerCase()}::${meta.lockSeed}`;
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(material),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const derivedBits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes,
+      iterations: VAULT_PBKDF2_ITERATIONS,
+      hash: 'SHA-256'
+    },
+    baseKey,
+    512
+  );
+  const full = new Uint8Array(derivedBits);
+  const encKey = await crypto.subtle.importKey(
+    'raw',
+    full.slice(0, 32),
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+  const hmacKey = await crypto.subtle.importKey(
+    'raw',
+    full.slice(32, 64),
+    { name: 'HMAC', hash: 'SHA-256', length: 256 },
+    false,
+    ['sign', 'verify']
+  );
+  return { encKey, hmacKey };
+}
+
+async function sealVaultKeys(meta, primaryKey, backupKeysList = []) {
+  const masterKey = await getOrCreateDeviceMasterKey(true);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv1 = crypto.getRandomValues(new Uint8Array(12));
+  const iv2 = crypto.getRandomValues(new Uint8Array(12));
+  const aad = buildVaultAad(meta);
+
+  const { encKey, hmacKey } = await deriveIdentityProtocolKeys(meta, salt);
+  const plaintext = new TextEncoder().encode(
+    JSON.stringify({
+      primary: primaryKey,
+      backups: backupKeysList,
+      sealedAt: Date.now()
+    })
+  );
+
+  // Layer 4a: Identity-bound AES-256-GCM encryption
+  const innerCtBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv1, additionalData: aad },
+    encKey,
+    plaintext
+  );
+  // Layer 4b: Hardware/IDB non-extractable Master CryptoKey AES-256-GCM wrap
+  const outerCtBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: iv2, additionalData: aad },
+    masterKey,
+    new Uint8Array(innerCtBuf)
+  );
+
+  const saltB64 = bytesToBase64(salt);
+  const iv1B64 = bytesToBase64(iv1);
+  const iv2B64 = bytesToBase64(iv2);
+  const outerCtB64 = bytesToBase64(new Uint8Array(outerCtBuf));
+
+  // Layer 5: HMAC-SHA256 integrity seal
+  const macPayload = new TextEncoder().encode(
+    `v1|${meta.id || ''}|${meta.email.toLowerCase()}|${saltB64}|${iv1B64}|${iv2B64}|${outerCtB64}`
+  );
+  const macBuf = await crypto.subtle.sign('HMAC', hmacKey, macPayload);
+
+  const envelope = {
+    v: 1,
+    locks: 5,
+    salt: saltB64,
+    iv1: iv1B64,
+    iv2: iv2B64,
+    outerCt: outerCtB64,
+    mac: bytesToBase64(new Uint8Array(macBuf)),
+    backupCount: backupKeysList.length,
+    sealedAt: Date.now()
+  };
+
+  await storageSet('local', { [VAULT_CIPHER_KEY]: envelope });
+  await storageRemove('sync', ['apiKey', 'backupApiKeys']);
+  return envelope;
+}
+
+async function unsealVaultKeys() {
+  const [localData, chromeUser] = await Promise.all([
+    storageGet('local', [VAULT_META_KEY, VAULT_CIPHER_KEY]),
+    getCurrentChromeAccount()
+  ]);
+
+  const meta = localData[VAULT_META_KEY];
+  const cipher = localData[VAULT_CIPHER_KEY];
+
+  if (!meta || !meta.email) {
+    return {
+      ok: false,
+      status: 403,
+      needsBind: true,
+      error: 'First-time setup required: bind Antigravity Copilot with your Google account before using an API key.'
+    };
+  }
+
+  const acctCheck = checkAccountMatch(meta, chromeUser);
+  if (!acctCheck.match) {
+    return {
+      ok: false,
+      status: 403,
+      accountMismatch: true,
+      error: `Account lock active: sealed keys belong to ${meta.email}, not ${acctCheck.currentEmail}. Switch back to ${meta.email} in Chrome or reset the vault.`
+    };
+  }
+
+  if (!cipher || !cipher.outerCt || !cipher.mac) {
+    return {
+      ok: false,
+      status: 400,
+      needsKey: true,
+      error: 'No Gemini API key is sealed yet. Enter your API key once in Settings or the popup to lock it with the 5-Protocol Vault.'
+    };
+  }
+
+  try {
+    const masterKey = await getOrCreateDeviceMasterKey(false);
+    if (!masterKey) {
+      return {
+        ok: false,
+        status: 403,
+        needsKey: true,
+        error: 'Device master vault key is missing (extension data was cleared). Re-enter your Gemini API key once to re-seal it.'
+      };
+    }
+
+    const salt = base64ToBytes(cipher.salt);
+    const iv1 = base64ToBytes(cipher.iv1);
+    const iv2 = base64ToBytes(cipher.iv2);
+    const outerCt = base64ToBytes(cipher.outerCt);
+    const expectedMac = base64ToBytes(cipher.mac);
+    const aad = buildVaultAad(meta);
+
+    const { encKey, hmacKey } = await deriveIdentityProtocolKeys(meta, salt);
+    const macPayload = new TextEncoder().encode(
+      `v1|${meta.id || ''}|${meta.email.toLowerCase()}|${cipher.salt}|${cipher.iv1}|${cipher.iv2}|${cipher.outerCt}`
+    );
+    const computedMacBuf = await crypto.subtle.sign('HMAC', hmacKey, macPayload);
+    if (!constantTimeEqual(new Uint8Array(computedMacBuf), expectedMac)) {
+      return {
+        ok: false,
+        status: 403,
+        tampered: true,
+        error: 'Security lock integrity check failed (HMAC mismatch). Re-enter your Gemini API key to re-seal.'
+      };
+    }
+
+    const innerCtBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv2, additionalData: aad },
+      masterKey,
+      outerCt
+    );
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: iv1, additionalData: aad },
+      encKey,
+      new Uint8Array(innerCtBuf)
+    );
+    const parsed = JSON.parse(new TextDecoder().decode(plainBuf));
+    return {
+      ok: true,
+      primary: normalizeApiKey(parsed.primary),
+      backups: Array.isArray(parsed.backups) ? parsed.backups.map((k) => normalizeApiKey(k)).filter(Boolean) : []
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Unable to unseal vault (extension ID, account, or storage altered). Re-enter your Gemini API key to re-seal.'
+    };
+  }
+}
+
+async function migrateLegacySyncKeysIfAny(meta) {
+  const syncData = await storageGet('sync', ['apiKey', 'backupApiKeys']);
+  const legacyPrimary = normalizeApiKey(syncData.apiKey);
+  if (!legacyPrimary) return false;
+  const legacyBackups = parseBackupApiKeys(syncData.backupApiKeys, legacyPrimary);
+  await sealVaultKeys(meta, legacyPrimary, legacyBackups);
+  return true;
+}
+
+async function getVaultStatusInternal() {
+  const [localData, syncData, chromeUser] = await Promise.all([
+    storageGet('local', [VAULT_META_KEY, VAULT_CIPHER_KEY]),
+    storageGet('sync', ['apiKey']),
+    getCurrentChromeAccount()
+  ]);
+
+  let meta = localData[VAULT_META_KEY] || null;
+  let cipher = localData[VAULT_CIPHER_KEY] || null;
+  const legacyPrimary = normalizeApiKey(syncData.apiKey);
+
+  // If already bound & matching and legacy plaintext still exists from an extension update, auto-seal & purge
+  if (meta && !cipher && legacyPrimary) {
+    const acctCheck = checkAccountMatch(meta, chromeUser);
+    if (acctCheck.match) {
+      try {
+        await migrateLegacySyncKeysIfAny(meta);
+        const refreshed = await storageGet('local', [VAULT_CIPHER_KEY]);
+        cipher = refreshed[VAULT_CIPHER_KEY] || null;
+      } catch {
+        // Ignore auto-migration failure; user can re-save
+      }
+    }
+  } else if (meta && cipher && legacyPrimary) {
+    await storageRemove('sync', ['apiKey', 'backupApiKeys']);
+  }
+
+  const acctCheck = meta ? checkAccountMatch(meta, chromeUser) : { match: false, reason: 'not_bound' };
+  return {
+    ok: true,
+    bound: Boolean(meta && meta.email),
+    mode: meta?.mode || '',
+    email: meta?.email || '',
+    boundAt: meta?.boundAt || 0,
+    accountMatch: meta ? acctCheck.match : false,
+    mismatchEmail: acctCheck.currentEmail || '',
+    chromeSignedIn: Boolean(chromeUser.email || chromeUser.id),
+    chromeEmail: chromeUser.email || '',
+    hasKey: Boolean(cipher && cipher.outerCt),
+    backupCount: Number(cipher?.backupCount || 0),
+    locksActive: 5,
+    hasLegacySyncKey: Boolean(legacyPrimary)
+  };
+}
+
+async function bindGoogleAccount(fallbackEmail = '') {
+  const localData = await storageGet('local', [VAULT_META_KEY]);
+  const existingMeta = localData[VAULT_META_KEY];
+  const chromeUser = await getCurrentChromeAccount();
+
+  // Already permanently bound to this Chrome/profile account — never ask again unless removed or mismatched
+  if (existingMeta && existingMeta.email) {
+    const check = checkAccountMatch(existingMeta, chromeUser);
+    if (check.match) {
+      await migrateLegacySyncKeysIfAny(existingMeta);
+      const status = await getVaultStatusInternal();
+      return { ok: true, alreadyBound: true, status };
+    }
+  }
+
+  let email = chromeUser.email;
+  let id = chromeUser.id;
+  let mode = 'chrome-identity';
+
+  if (!email && !id) {
+    const candidate = String(fallbackEmail || '').trim();
+    if (!candidate) {
+      return {
+        ok: false,
+        needsChromeSignIn: true,
+        error: 'No Chrome Google account detected. Sign in via Chrome\'s top-right profile menu and click Bind again, or enter your Google account email below to bind to this browser profile.'
+      };
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)) {
+      return {
+        ok: false,
+        error: 'Please enter a valid Google account email address (e.g. name@gmail.com).'
+      };
+    }
+    email = candidate;
+    id = `local_${getKeyId(candidate.toLowerCase())}`;
+    mode = 'local-email';
+  }
+
+  const seedBytes = crypto.getRandomValues(new Uint8Array(32));
+  const meta = {
+    v: 1,
+    mode,
+    id: id || email.toLowerCase(),
+    email: email || `${id}@google-profile`,
+    lockSeed: bytesToBase64(seedBytes),
+    boundAt: Date.now()
+  };
+
+  await getOrCreateDeviceMasterKey(true);
+  await storageSet('local', { [VAULT_META_KEY]: meta });
+  await migrateLegacySyncKeysIfAny(meta);
+  const status = await getVaultStatusInternal();
+  return { ok: true, status };
+}
+
+async function saveAndLockKeys({ apiKey, backupApiKeys, clearBackups = false }) {
+  const status = await getVaultStatusInternal();
+  if (!status.bound) {
+    return {
+      ok: false,
+      status: 403,
+      needsBind: true,
+      error: 'Bind your Google account first before saving an API key.'
+    };
+  }
+  if (!status.accountMatch) {
+    return {
+      ok: false,
+      status: 403,
+      accountMismatch: true,
+      error: `Account mismatch: vault is locked to ${status.email}.`
+    };
+  }
+
+  const localData = await storageGet('local', [VAULT_META_KEY]);
+  const meta = localData[VAULT_META_KEY];
+  const unsealed = status.hasKey ? await unsealVaultKeys() : { ok: false, primary: '', backups: [] };
+  const existingPrimary = unsealed.ok ? unsealed.primary : '';
+  const existingBackups = unsealed.ok ? unsealed.backups : [];
+
+  const cleanNewPrimary = normalizeApiKey(apiKey);
+  let nextPrimary = existingPrimary;
+  let verifiedOnline = true;
+  let networkWarning = '';
+
+  if (cleanNewPrimary) {
+    const ver = await verifyApiKey(cleanNewPrimary);
+    if (!ver.ok && !ver.networkError) {
+      return {
+        ok: false,
+        status: ver.status || 400,
+        invalidFormat: Boolean(ver.invalidFormat),
+        error: ver.error
+      };
+    }
+    if (ver.networkError) {
+      verifiedOnline = false;
+      networkWarning = 'Locked offline — could not reach Google to verify key right now.';
+    }
+    nextPrimary = cleanNewPrimary;
+  } else if (!nextPrimary) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Enter your Gemini API key once to lock it in the 5-Protocol Vault.'
+    };
+  }
+
+  let nextBackups = existingBackups;
+  if (clearBackups) {
+    nextBackups = [];
+  } else if (backupApiKeys !== undefined && String(backupApiKeys).trim()) {
+    nextBackups = parseBackupApiKeys(backupApiKeys, nextPrimary);
+  }
+
+  await sealVaultKeys(meta, nextPrimary, nextBackups);
+  unhealthyModelUntil.clear();
+  const nextStatus = await getVaultStatusInternal();
+  return {
+    ok: true,
+    status: 200,
+    verifiedOnline,
+    networkWarning,
+    vaultStatus: nextStatus
+  };
+}
+
+async function resetVault() {
+  unhealthyModelUntil.clear();
+  preferredFallbackByPrimary.clear();
+  await Promise.all([
+    storageRemove('local', [VAULT_META_KEY, VAULT_CIPHER_KEY]),
+    storageRemove('sync', ['apiKey', 'backupApiKeys']),
+    clearDeviceMasterKey()
+  ]);
+  return getVaultStatusInternal();
+}
+
 async function verifyApiKey(rawKey) {
   const normalizedKey = normalizeApiKey(rawKey);
   const formatErr = validateApiKeyFormat(normalizedKey);
@@ -258,7 +848,6 @@ async function verifyApiKey(rawKey) {
       ok: false,
       status: 400,
       invalidFormat: true,
-      normalizedKey,
       error: formatErr
     };
   }
@@ -271,22 +860,20 @@ async function verifyApiKey(rawKey) {
       }
     });
     if (response.ok) {
-      return { ok: true, status: 200, normalizedKey };
+      return { ok: true, status: 200 };
     }
     const { detail, reason } = await parseGeminiError(response);
     return {
       ok: false,
       status: response.status,
       reason,
-      normalizedKey,
       error: formatGeminiError(response.status, detail, reason)
     };
   } catch (err) {
     return {
       ok: false,
       networkError: true,
-      normalizedKey,
-      error: err?.message || 'Network error while verifying Gemini API key.'
+      error: redactSecrets(err?.message || 'Network error while verifying Gemini API key.')
     };
   }
 }
@@ -317,14 +904,12 @@ function safePost(port, payload) {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  // Initialize default configuration
+  // Initialize non-secret UI defaults only; API keys remain exclusively inside the sealed local vault
   chrome.storage.sync.get(
-    ['apiKey', 'backupApiKeys', 'model', 'systemInstruction', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
+    ['model', 'systemInstruction', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
     (res) => {
       if (chrome.runtime.lastError || !res) return;
       const defaults = {
-        apiKey: normalizeApiKey(res.apiKey),
-        backupApiKeys: res.backupApiKeys || '',
         model: sanitizeModel(res.model),
         systemInstruction: sanitizeInstruction(res.systemInstruction),
         showFab: res.showFab !== undefined ? res.showFab : true,
@@ -340,6 +925,9 @@ chrome.runtime.onInstalled.addListener(() => {
       });
     }
   );
+
+  // If already bound to a Google account from before update, auto-migrate any legacy sync keys cleanly
+  getVaultStatusInternal().catch(() => {});
 
   if (chrome.storage.local?.get) {
     chrome.storage.local.get(['antigravityMemories'], (localRes) => {
@@ -385,7 +973,7 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-// Handle screenshot capture and API key verification requests
+// Handle screenshot capture, Google account binding, and sealed API key vault operations
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'CAPTURE_SCREENSHOT') {
     const windowId = sender.tab?.windowId;
@@ -403,7 +991,41 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     verifyApiKey(msg.apiKey).then(sendResponse);
     return true;
   }
+  if (msg?.type === 'GET_VAULT_STATUS') {
+    getVaultStatusInternal()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Vault status check failed') }));
+    return true;
+  }
+  if (msg?.type === 'BIND_GOOGLE_ACCOUNT') {
+    bindGoogleAccount(msg.fallbackEmail || '')
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Account binding failed') }));
+    return true;
+  }
+  if (msg?.type === 'SAVE_AND_LOCK_KEYS') {
+    saveAndLockKeys({
+      apiKey: msg.apiKey || '',
+      backupApiKeys: msg.backupApiKeys,
+      clearBackups: Boolean(msg.clearBackups)
+    })
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to seal keys') }));
+    return true;
+  }
+  if (msg?.type === 'RESET_VAULT') {
+    resetVault()
+      .then((status) => sendResponse({ ok: true, status }))
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to reset vault') }));
+    return true;
+  }
 });
+
+if (chrome.identity?.onSignInChanged?.addListener) {
+  chrome.identity.onSignInChanged.addListener(() => {
+    unhealthyModelUntil.clear();
+  });
+}
 
 function isInjectableUrl(url) {
   return Boolean(url && /^https?:\/\//i.test(url));
@@ -742,14 +1364,29 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener(async (msg) => {
     if (msg.type !== 'GENERATE') return;
 
-    const { apiKey, backupApiKeys, model, contents, systemInstruction, autoFallback, bypassCooldown } = msg;
-    const cleanKey = normalizeApiKey(apiKey);
+    const { model, contents, systemInstruction, autoFallback, bypassCooldown } = msg;
+
+    const unsealed = await unsealVaultKeys();
+    if (!unsealed.ok) {
+      safePost(port, {
+        type: 'ERROR',
+        status: unsealed.status || 403,
+        needsBind: Boolean(unsealed.needsBind),
+        needsKey: Boolean(unsealed.needsKey),
+        accountMismatch: Boolean(unsealed.accountMismatch),
+        error: redactSecrets(unsealed.error)
+      });
+      return;
+    }
+
+    const cleanKey = unsealed.primary;
     const keyFormatError = validateApiKeyFormat(cleanKey);
 
     if (keyFormatError) {
       safePost(port, {
         type: 'ERROR',
         status: 400,
+        needsKey: true,
         error: keyFormatError
       });
       return;
@@ -759,7 +1396,7 @@ chrome.runtime.onConnect.addListener((port) => {
       const primaryModel = sanitizeModel(model);
       const useFallback = autoFallback !== false;
       const fallbackCandidates = getFallbackChain(primaryModel);
-      const keyPool = [cleanKey, ...parseBackupApiKeys(backupApiKeys, cleanKey)];
+      const keyPool = [cleanKey, ...unsealed.backups.filter((k) => k && k !== cleanKey)];
 
       const requestBody = {
         contents: contents || [],
@@ -856,7 +1493,7 @@ chrome.runtime.onConnect.addListener((port) => {
           type: 'ERROR',
           status: finalError?.status || 500,
           retryAfterMs: Number.isFinite(finalError?.retryMs) ? finalError.retryMs : 0,
-          error: finalError?.message || 'Unable to reach Gemini API right now.'
+          error: redactSecrets(finalError?.message || 'Unable to reach Gemini API right now.')
         });
         return;
       }
@@ -930,7 +1567,7 @@ chrome.runtime.onConnect.addListener((port) => {
       } else {
         safePost(port, {
           type: 'ERROR',
-          error: err.message || 'Network error communicating with Gemini API'
+          error: redactSecrets(err.message || 'Network error communicating with Gemini API')
         });
       }
     }

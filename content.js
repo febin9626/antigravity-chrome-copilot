@@ -87,8 +87,6 @@
   let lastInjectedPageKey = null;
 
   let config = {
-    apiKey: '',
-    backupApiKeys: '',
     model: 'gemini-4-hydrogen',
     systemInstruction: DEFAULT_SYSTEM_INSTRUCTION,
     showFab: true,
@@ -96,6 +94,16 @@
     autoFallback: true,
     autoReadPage: true,
     brainEnabled: true
+  };
+
+  let vaultStatus = {
+    bound: false,
+    accountMatch: false,
+    email: '',
+    mismatchEmail: '',
+    hasKey: false,
+    backupCount: 0,
+    locksActive: 5
   };
 
   // Create Host Element & Shadow Root
@@ -450,6 +458,55 @@
       background: rgba(99, 102, 241, 0.15);
       border: 1px solid rgba(99, 102, 241, 0.4);
       color: #c7d2fe;
+    }
+    .drawer-vault-card {
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .drawer-vault-card.locked {
+      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(6, 78, 59, 0.22);
+    }
+    .drawer-vault-card.mismatch {
+      border-color: rgba(239, 68, 68, 0.45);
+      background: rgba(127, 29, 29, 0.22);
+    }
+    .drawer-vault-badge {
+      font-size: 12px;
+      line-height: 1.4;
+      color: #cbd5e1;
+    }
+    .btn-bind-google {
+      background: linear-gradient(135deg, #2563eb, #4f46e5);
+      color: #ffffff;
+      border: none;
+      padding: 8px 12px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-bind-google:hover {
+      filter: brightness(1.08);
+    }
+    .btn-reset-vault {
+      background: transparent;
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+      padding: 4px 8px;
+      border-radius: 5px;
+      font-size: 11px;
+      cursor: pointer;
+      align-self: flex-start;
+    }
+    .btn-reset-vault:hover {
+      background: rgba(239, 68, 68, 0.15);
     }
 
     /* Chat Messages Container */
@@ -1353,8 +1410,8 @@
     </header>
 
     <div class="config-banner" id="config-banner">
-      <span>API Key required to use Gemini.</span>
-      <a id="link-open-settings">Enter Key</a>
+      <span id="config-banner-text">Bind your Google Account & lock an API key to use Gemini.</span>
+      <a id="link-open-settings">Set Up 🔒</a>
     </div>
 
     <div class="brain-panel" id="brain-panel">
@@ -1379,15 +1436,27 @@
     </div>
 
     <div class="settings-panel" id="settings-panel">
-      <div class="settings-title">Copilot Settings</div>
-      <div class="form-group">
-        <label class="form-label">Google Gemini API Key</label>
-        <input type="password" id="input-api-key" class="form-input" placeholder="AIza... or AQ....">
-        <div style="font-size: 11px; color: #64748b; margin-top: 4px;">Create a Gemini API key at aistudio.google.com/api-keys. Stored in Chrome sync storage.</div>
+      <div class="settings-title">Copilot Settings & 5-Protocol Vault</div>
+      <div class="drawer-vault-card" id="drawer-vault-card">
+        <div class="drawer-vault-badge" id="drawer-vault-badge">Checking Google account binding...</div>
+        <button type="button" class="btn-bind-google" id="btn-bind-google-drawer" style="display: none;">🔗 Bind Google Account</button>
+        <div id="drawer-fallback-bind-row" style="display: none; flex-direction: column; gap: 6px;">
+          <input type="email" id="input-fallback-email-drawer" class="form-input" placeholder="Enter Google email (e.g. name@gmail.com)">
+          <button type="button" class="btn-bind-google" id="btn-bind-fallback-drawer">Bind Email to Profile</button>
+        </div>
+        <button type="button" class="btn-reset-vault" id="btn-reset-vault-drawer" style="display: none;">Reset & Unbind Vault</button>
       </div>
       <div class="form-group">
-        <label class="form-label">Backup API Keys (Optional — Separate Projects)</label>
-        <textarea id="input-backup-keys" class="form-textarea" rows="2" placeholder="Optional: 1 key per line from separate Google Cloud projects to rotate automatically on 429 rate limits"></textarea>
+        <label class="form-label">Google Gemini API Key (Write-Only 🔒)</label>
+        <input type="password" id="input-api-key" class="form-input" placeholder="Paste Gemini key (never displayed once locked)" autocomplete="off">
+        <div id="drawer-key-hint" style="font-size: 11px; color: #64748b; margin-top: 4px;">Sealed using 5 Protocol Locks & bound to your Google account. Once locked, the key is never revealed again.</div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" style="display: flex; justify-content: space-between; align-items: center;">
+          <span>Backup API Keys (Write-Only, Separate Projects)</span>
+          <button type="button" id="btn-clear-backup-keys" class="btn-reset-vault" style="display: none;">Clear Backups</button>
+        </label>
+        <textarea id="input-backup-keys" class="form-textarea" rows="2" placeholder="Optional: paste backup keys (1 per line) — never displayed once locked"></textarea>
       </div>
       <div class="form-group">
         <label class="form-label">Model Selection</label>
@@ -1496,6 +1565,7 @@
   const btnAttachPage = shadow.getElementById('btn-attach-page');
   const btnCaptureScreen = shadow.getElementById('btn-capture-screen');
   const configBanner = shadow.getElementById('config-banner');
+  const configBannerText = shadow.getElementById('config-banner-text');
   const linkOpenSettings = shadow.getElementById('link-open-settings');
   const brainPanel = shadow.getElementById('brain-panel');
   const btnClearBrain = shadow.getElementById('btn-clear-brain');
@@ -1505,6 +1575,15 @@
   const inputBrainSearch = shadow.getElementById('input-brain-search');
   const brainListEl = shadow.getElementById('brain-list');
   const settingsPanel = shadow.getElementById('settings-panel');
+  const drawerVaultCard = shadow.getElementById('drawer-vault-card');
+  const drawerVaultBadge = shadow.getElementById('drawer-vault-badge');
+  const btnBindGoogleDrawer = shadow.getElementById('btn-bind-google-drawer');
+  const drawerFallbackBindRow = shadow.getElementById('drawer-fallback-bind-row');
+  const inputFallbackEmailDrawer = shadow.getElementById('input-fallback-email-drawer');
+  const btnBindFallbackDrawer = shadow.getElementById('btn-bind-fallback-drawer');
+  const btnResetVaultDrawer = shadow.getElementById('btn-reset-vault-drawer');
+  const drawerKeyHint = shadow.getElementById('drawer-key-hint');
+  const btnClearBackupKeys = shadow.getElementById('btn-clear-backup-keys');
   const inputApiKey = shadow.getElementById('input-api-key');
   const inputBackupKeys = shadow.getElementById('input-backup-keys');
   const settingsKeyStatus = shadow.getElementById('settings-key-status');
@@ -1691,20 +1770,104 @@
     });
   }
 
-  // Load configuration, drawer width, and persistent Brain memories from storage
+  function applyVaultStatusUI(status) {
+    if (!status) return;
+    vaultStatus = status;
+    drawerVaultCard?.classList.remove('locked', 'mismatch');
+    if (drawerFallbackBindRow) drawerFallbackBindRow.style.display = 'none';
+
+    if (!vaultStatus.bound) {
+      if (btnBindGoogleDrawer) btnBindGoogleDrawer.style.display = 'block';
+      if (btnResetVaultDrawer) btnResetVaultDrawer.style.display = 'none';
+      if (btnClearBackupKeys) btnClearBackupKeys.style.display = 'none';
+      if (drawerVaultBadge) {
+        drawerVaultBadge.textContent =
+          'First-time setup: Bind with your Google Account once to lock & protect your API key. You will never need to bind again unless you remove the extension.';
+      }
+      inputApiKey.disabled = true;
+      inputApiKey.value = '';
+      inputApiKey.placeholder = 'Bind Google account above first...';
+      if (inputBackupKeys) {
+        inputBackupKeys.disabled = true;
+        inputBackupKeys.value = '';
+      }
+    } else if (!vaultStatus.accountMatch) {
+      drawerVaultCard?.classList.add('mismatch');
+      if (btnBindGoogleDrawer) btnBindGoogleDrawer.style.display = 'none';
+      if (btnResetVaultDrawer) btnResetVaultDrawer.style.display = 'inline-block';
+      if (btnClearBackupKeys) btnClearBackupKeys.style.display = 'none';
+      if (drawerVaultBadge) {
+        drawerVaultBadge.textContent = `Account lock mismatch: sealed for ${vaultStatus.email} (active Chrome account: ${vaultStatus.mismatchEmail || 'different account'}). Switch back in Chrome or reset vault.`;
+      }
+      inputApiKey.disabled = true;
+      inputApiKey.value = '';
+      inputApiKey.placeholder = 'Locked to another Google account';
+      if (inputBackupKeys) {
+        inputBackupKeys.disabled = true;
+        inputBackupKeys.value = '';
+      }
+    } else {
+      drawerVaultCard?.classList.add('locked');
+      if (btnBindGoogleDrawer) btnBindGoogleDrawer.style.display = 'none';
+      if (btnResetVaultDrawer) btnResetVaultDrawer.style.display = 'inline-block';
+      if (btnClearBackupKeys) {
+        btnClearBackupKeys.style.display = vaultStatus.backupCount > 0 ? 'inline-block' : 'none';
+      }
+      if (drawerVaultBadge) {
+        drawerVaultBadge.textContent = `🔒 Bound to ${vaultStatus.email} • 5 Protocol Locks Active`;
+      }
+      inputApiKey.disabled = false;
+      inputApiKey.value = '';
+      inputApiKey.placeholder = vaultStatus.hasKey
+        ? '•••••••••••••••••••• (Sealed — enter only to replace)'
+        : 'Paste Gemini key (never displayed once locked)';
+      if (drawerKeyHint) {
+        drawerKeyHint.textContent = vaultStatus.hasKey
+          ? 'Key is sealed and never displayed. Leave blank when changing other settings.'
+          : 'Sealed using 5 Protocol Locks & bound to your Google account. Once locked, never shown again.';
+      }
+      if (inputBackupKeys) {
+        inputBackupKeys.disabled = false;
+        inputBackupKeys.value = '';
+        inputBackupKeys.placeholder = vaultStatus.backupCount > 0
+          ? `${vaultStatus.backupCount} backup key(s) sealed & hidden (paste lines to replace)`
+          : 'Optional: paste backup keys (1 per line) — never displayed once locked';
+      }
+    }
+
+    checkApiKeyStatus();
+  }
+
+  function refreshVaultStatus(cb) {
+    if (!isExtensionAlive() || typeof chrome?.runtime?.sendMessage !== 'function') {
+      if (cb) cb(vaultStatus);
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage({ type: 'GET_VAULT_STATUS' }, (resp) => {
+        if (!chrome.runtime.lastError && resp && resp.ok) {
+          applyVaultStatusUI(resp);
+        }
+        if (cb) cb(vaultStatus);
+      });
+    } catch {
+      if (cb) cb(vaultStatus);
+    }
+  }
+
+  // Load non-secret preferences, drawer width, sealed vault state, and Brain memories
   if (isExtensionAlive()) {
     try {
       chrome.storage.sync.get(
-        ['apiKey', 'backupApiKeys', 'model', 'systemInstruction', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
+        ['model', 'systemInstruction', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
         (res) => {
           if (chrome.runtime.lastError || !res) return;
           config = {
             ...config,
-            ...res,
-            apiKey: normalizeApiKey(res.apiKey),
-            backupApiKeys: res.backupApiKeys || '',
             model: sanitizeModel(res.model),
             systemInstruction: sanitizeInstruction(res.systemInstruction),
+            showFab: res.showFab !== undefined ? res.showFab : true,
+            showSelectionTooltip: res.showSelectionTooltip !== undefined ? res.showSelectionTooltip : true,
             autoFallback: res.autoFallback !== undefined ? res.autoFallback : true,
             autoReadPage: res.autoReadPage !== undefined ? res.autoReadPage : true,
             brainEnabled: res.brainEnabled !== undefined ? res.brainEnabled : true
@@ -1713,7 +1876,7 @@
           updateModelBadge();
           updateAutoReadPill();
           updateBrainBadge();
-          checkApiKeyStatus();
+          refreshVaultStatus();
         }
       );
       if (chrome.storage.local?.get) {
@@ -1738,8 +1901,8 @@
   function onStorageChanged(changes, area) {
     if (area === 'sync') {
       for (const [key, change] of Object.entries(changes)) {
-        if (key === 'apiKey') config.apiKey = normalizeApiKey(change.newValue);
-        else if (key === 'model') config.model = sanitizeModel(change.newValue);
+        if (key === 'apiKey' || key === 'backupApiKeys') continue;
+        if (key === 'model') config.model = sanitizeModel(change.newValue);
         else if (key === 'systemInstruction') config.systemInstruction = sanitizeInstruction(change.newValue);
         else config[key] = change.newValue;
       }
@@ -1747,13 +1910,17 @@
       updateModelBadge();
       updateAutoReadPill();
       updateBrainBadge();
-      checkApiKeyStatus();
-    } else if (area === 'local' && changes.antigravityMemories) {
-      const next = changes.antigravityMemories.newValue;
-      if (Array.isArray(next)) {
-        brainMemories = next;
-        updateBrainBadge();
-        renderBrainList();
+    } else if (area === 'local') {
+      if (changes.antigravityMemories) {
+        const next = changes.antigravityMemories.newValue;
+        if (Array.isArray(next)) {
+          brainMemories = next;
+          updateBrainBadge();
+          renderBrainList();
+        }
+      }
+      if (changes.antigravityVaultMeta || changes.antigravityVaultCipher) {
+        refreshVaultStatus();
       }
     }
   }
@@ -1768,7 +1935,23 @@
       showReloadBanner();
       return;
     }
-    if (!config.apiKey) {
+    if (!vaultStatus.bound) {
+      if (configBannerText) {
+        configBannerText.textContent = 'First-time setup: Bind your Google Account to lock your API key.';
+      }
+      if (linkOpenSettings) linkOpenSettings.textContent = 'Bind Account';
+      configBanner.classList.add('active');
+    } else if (!vaultStatus.accountMatch) {
+      if (configBannerText) {
+        configBannerText.textContent = `Vault locked to ${vaultStatus.email}. Switch Chrome account or reset vault.`;
+      }
+      if (linkOpenSettings) linkOpenSettings.textContent = 'Manage Lock';
+      configBanner.classList.add('active');
+    } else if (!vaultStatus.hasKey) {
+      if (configBannerText) {
+        configBannerText.textContent = 'Enter your Gemini API key once (sealed with 5 locks, never shown).';
+      }
+      if (linkOpenSettings) linkOpenSettings.textContent = 'Lock Key';
       configBanner.classList.add('active');
     } else {
       configBanner.classList.remove('active');
@@ -1782,6 +1965,7 @@
     updateAutoReadPill();
     updateBrainBadge();
     checkApiKeyStatus();
+    refreshVaultStatus();
     chatTextarea.focus();
   }
 
@@ -1884,8 +2068,9 @@
 
   function populateSettingsForm() {
     setSettingsKeyStatus('', '');
-    inputApiKey.value = config.apiKey || '';
-    if (inputBackupKeys) inputBackupKeys.value = config.backupApiKeys || '';
+    // Write-only guarantee: NEVER populate saved API keys back into any DOM input
+    inputApiKey.value = '';
+    if (inputBackupKeys) inputBackupKeys.value = '';
     inputInstructions.value = config.systemInstruction || '';
     checkShowFab.checked = config.showFab;
     checkShowSelection.checked = config.showSelectionTooltip;
@@ -1902,7 +2087,77 @@
       inputCustomModel.style.display = 'block';
       inputCustomModel.value = config.model || '';
     }
+    applyVaultStatusUI(vaultStatus);
+    refreshVaultStatus();
   }
+
+  function bindGoogleFromDrawer(fallbackEmail = '') {
+    if (!isExtensionAlive()) {
+      showReloadBanner();
+      return;
+    }
+    if (btnBindGoogleDrawer) {
+      btnBindGoogleDrawer.disabled = true;
+      btnBindGoogleDrawer.textContent = 'Binding Google Account...';
+    }
+    setSettingsKeyStatus('info', 'Binding Google account to 5-Protocol Vault...');
+    try {
+      chrome.runtime.sendMessage({ type: 'BIND_GOOGLE_ACCOUNT', fallbackEmail }, (resp) => {
+        if (btnBindGoogleDrawer) {
+          btnBindGoogleDrawer.disabled = false;
+          btnBindGoogleDrawer.textContent = '🔗 Bind Google Account';
+        }
+        if (chrome.runtime.lastError || !resp) {
+          setSettingsKeyStatus('error', 'Could not reach extension background worker to bind.');
+          return;
+        }
+        if (!resp.ok) {
+          if (resp.needsChromeSignIn && drawerFallbackBindRow) {
+            drawerFallbackBindRow.style.display = 'flex';
+          }
+          setSettingsKeyStatus('error', resp.error || 'Google account binding failed.');
+          return;
+        }
+        if (resp.status) applyVaultStatusUI(resp.status);
+        setSettingsKeyStatus(
+          'ok',
+          resp.status?.hasKey
+            ? `✓ Bound to ${resp.status.email} & existing API key sealed with 5 Protocol Locks!`
+            : `✓ Bound to ${resp.status?.email || 'Google account'}. Now paste your API key once to seal it.`
+        );
+        if (!resp.status?.hasKey) {
+          inputApiKey.focus();
+        }
+      });
+    } catch {
+      if (btnBindGoogleDrawer) {
+        btnBindGoogleDrawer.disabled = false;
+        btnBindGoogleDrawer.textContent = '🔗 Bind Google Account';
+      }
+      showReloadBanner();
+    }
+  }
+
+  btnBindGoogleDrawer?.addEventListener('click', () => bindGoogleFromDrawer(''));
+  btnBindFallbackDrawer?.addEventListener('click', () =>
+    bindGoogleFromDrawer(inputFallbackEmailDrawer?.value || '')
+  );
+  btnResetVaultDrawer?.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'RESET_VAULT' }, (resp) => {
+      if (chrome.runtime.lastError || !resp?.ok) return;
+      inputApiKey.value = '';
+      if (inputBackupKeys) inputBackupKeys.value = '';
+      applyVaultStatusUI(resp.status);
+      setSettingsKeyStatus('info', 'Vault reset and unbound.');
+    });
+  });
+  btnClearBackupKeys?.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'SAVE_AND_LOCK_KEYS', clearBackups: true }, (resp) => {
+      if (chrome.runtime.lastError || !resp?.ok) return;
+      if (resp.vaultStatus) applyVaultStatusUI(resp.vaultStatus);
+      setSettingsKeyStatus('ok', 'Cleared backup keys while keeping sealed primary key.');
+    });
+  });
 
   // Settings Panel Toggle
   btnToggleSettings.addEventListener('click', () => {
@@ -1917,7 +2172,7 @@
     brainPanel.classList.remove('active');
     populateSettingsForm();
     settingsPanel.classList.add('active');
-    inputApiKey.focus();
+    if (vaultStatus.bound) inputApiKey.focus();
   });
 
   function persistDrawerSettings(payload, { closePanel = true } = {}) {
@@ -1951,7 +2206,16 @@
 
   btnSaveSettings.addEventListener('click', () => {
     const cleanedKey = normalizeApiKey(inputApiKey.value);
-    inputApiKey.value = cleanedKey;
+    const rawBackupInput = inputBackupKeys?.value || '';
+    const cleanedBackupKeys = rawBackupInput
+      .split(/[\n,;]+/)
+      .map((k) => normalizeApiKey(k))
+      .filter(Boolean)
+      .join('\n');
+
+    // Immediately wipe sensitive key inputs (write-only security guarantee)
+    inputApiKey.value = '';
+    if (inputBackupKeys) inputBackupKeys.value = '';
 
     let chosenModel = selectModel.value;
     if (chosenModel === 'custom') {
@@ -1959,15 +2223,7 @@
     }
     chosenModel = sanitizeModel(chosenModel);
 
-    const cleanedBackupKeys = (inputBackupKeys?.value || '')
-      .split(/[\n,;]+/)
-      .map((k) => normalizeApiKey(k))
-      .filter(Boolean)
-      .join('\n');
-    if (inputBackupKeys) inputBackupKeys.value = cleanedBackupKeys;
-
-    const baseConfig = {
-      backupApiKeys: cleanedBackupKeys,
+    const prefsConfig = {
       model: chosenModel,
       systemInstruction: sanitizeInstruction(inputInstructions.value.trim()),
       showFab: checkShowFab.checked,
@@ -1983,46 +2239,65 @@
       return;
     }
 
-    if (!cleanedKey || typeof chrome?.runtime?.sendMessage !== 'function') {
-      persistDrawerSettings({ ...baseConfig, apiKey: cleanedKey }, { closePanel: true });
+    if (!vaultStatus.bound) {
+      persistDrawerSettings(prefsConfig, { closePanel: false });
+      setSettingsKeyStatus('error', 'First click "Bind Google Account" above before sealing your API key.');
+      return;
+    }
+
+    const updatingKeyMaterial = Boolean(cleanedKey || cleanedBackupKeys);
+    if (!updatingKeyMaterial) {
+      if (vaultStatus.hasKey) {
+        persistDrawerSettings(prefsConfig, { closePanel: true });
+      } else {
+        persistDrawerSettings(prefsConfig, { closePanel: false });
+        setSettingsKeyStatus('error', 'Enter your Gemini API key once to seal it in the 5-Protocol Vault.');
+      }
       return;
     }
 
     btnSaveSettings.disabled = true;
-    btnSaveSettings.textContent = 'Verifying Key...';
-    setSettingsKeyStatus('info', 'Verifying Gemini API key...');
+    btnSaveSettings.textContent = 'Verifying & Locking...';
+    setSettingsKeyStatus('info', 'Verifying key & sealing inside 5-Protocol Vault...');
 
     try {
-      chrome.runtime.sendMessage({ type: 'VERIFY_API_KEY', apiKey: cleanedKey }, (resp) => {
-        btnSaveSettings.disabled = false;
-        btnSaveSettings.textContent = 'Verify & Save Settings';
+      chrome.runtime.sendMessage(
+        {
+          type: 'SAVE_AND_LOCK_KEYS',
+          apiKey: cleanedKey,
+          backupApiKeys: cleanedBackupKeys || undefined
+        },
+        (resp) => {
+          btnSaveSettings.disabled = false;
+          btnSaveSettings.textContent = 'Verify & Save Settings';
 
-        if (chrome.runtime.lastError || !resp || resp.ok === undefined) {
-          persistDrawerSettings({ ...baseConfig, apiKey: cleanedKey }, { closePanel: true });
-          return;
+          if (chrome.runtime.lastError || !resp) {
+            setSettingsKeyStatus('error', 'Could not reach service worker to lock API key.');
+            return;
+          }
+
+          if (!resp.ok) {
+            persistDrawerSettings(prefsConfig, { closePanel: false });
+            setSettingsKeyStatus('error', resp.error || 'Gemini API rejected this API key.');
+            return;
+          }
+
+          if (resp.vaultStatus) applyVaultStatusUI(resp.vaultStatus);
+          else refreshVaultStatus();
+
+          if (resp.networkWarning) {
+            persistDrawerSettings(prefsConfig, { closePanel: false });
+            setSettingsKeyStatus('info', resp.networkWarning);
+            return;
+          }
+
+          persistDrawerSettings(prefsConfig, { closePanel: true });
         }
-
-        if (resp.ok) {
-          const finalKey = resp.normalizedKey || cleanedKey;
-          inputApiKey.value = finalKey;
-          persistDrawerSettings({ ...baseConfig, apiKey: finalKey }, { closePanel: true });
-          return;
-        }
-
-        if (resp.networkError) {
-          persistDrawerSettings({ ...baseConfig, apiKey: cleanedKey }, { closePanel: false });
-          setSettingsKeyStatus('info', 'Settings saved, but could not verify key offline.');
-          return;
-        }
-
-        // Key was explicitly rejected (e.g., 401/400/403): save other preferences and keep Settings open
-        persistDrawerSettings(baseConfig, { closePanel: false });
-        setSettingsKeyStatus('error', resp.error || 'Gemini API rejected this API key.');
-      });
+      );
     } catch {
       btnSaveSettings.disabled = false;
       btnSaveSettings.textContent = 'Verify & Save Settings';
-      persistDrawerSettings({ ...baseConfig, apiKey: cleanedKey }, { closePanel: true });
+      showReloadBanner();
     }
   });
 
@@ -3316,8 +3591,8 @@
     const isAuthIssue =
       status === 401 ||
       status === 403 ||
-      (status === 400 && /api key|oauth|authentication/i.test(errorMessage || '')) ||
-      /\(401\)|\(403\)|API key not valid|Missing Gemini API Key/i.test(errorMessage || '');
+      (status === 400 && /api key|oauth|authentication|sealed|google account/i.test(errorMessage || '')) ||
+      /\(401\)|\(403\)|API key not valid|Missing Gemini API Key|Account lock|Google account|sealed yet/i.test(errorMessage || '');
     const isRateLimit = status === 429;
 
     const actionsHtml = isAuthIssue
@@ -3387,8 +3662,8 @@
       populateSettingsForm();
       setSettingsKeyStatus(isAuthIssue ? 'error' : 'info', errorMessage);
       settingsPanel.classList.add('active');
-      if (isRateLimit && inputBackupKeys) inputBackupKeys.focus();
-      else inputApiKey.focus();
+      if (isRateLimit && inputBackupKeys && vaultStatus.bound && vaultStatus.accountMatch) inputBackupKeys.focus();
+      else if (vaultStatus.bound && vaultStatus.accountMatch) inputApiKey.focus();
     });
     modelBubble.querySelector('[data-action="retry-current"]')?.addEventListener('click', () => {
       stopCountdown();
@@ -3539,6 +3814,9 @@
         cursor.remove();
         rollbackUserTurn(userTurn);
         renderErrorInBubble(modelBubble, msg.error, userTurn, msg.status || 0, msg.retryAfterMs || 0);
+        if (msg.needsBind || msg.needsKey || msg.accountMismatch) {
+          refreshVaultStatus();
+        }
         resetStreamingButton();
         activeStreamState = null;
         if (currentPort) {
@@ -3551,8 +3829,6 @@
     try {
       currentPort.postMessage({
         type: 'GENERATE',
-        apiKey: config.apiKey,
-        backupApiKeys: config.backupApiKeys || '',
         model: modelOverride || config.model,
         systemInstruction: buildEffectiveSystemInstruction(),
         autoFallback: config.autoFallback !== false,
@@ -3669,11 +3945,14 @@
       }
     }
 
-    if (!config.apiKey) {
+    if (!vaultStatus.bound || !vaultStatus.accountMatch || !vaultStatus.hasKey) {
       openDrawer();
       configBanner.classList.add('active');
       populateSettingsForm();
       settingsPanel.classList.add('active');
+      if (vaultStatus.bound && vaultStatus.accountMatch) {
+        inputApiKey.focus();
+      }
       return;
     }
 

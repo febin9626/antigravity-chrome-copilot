@@ -53,7 +53,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const checkAutoRead = document.getElementById('popup-auto-read');
   const checkBrainEnabled = document.getElementById('popup-brain-enabled');
   const brainCountLabel = document.getElementById('popup-brain-count');
-  const btnToggleKey = document.getElementById('btn-toggle-key-visibility');
+  const vaultCard = document.getElementById('popup-vault-card');
+  const vaultBadge = document.getElementById('popup-vault-badge');
+  const btnBindGoogle = document.getElementById('btn-bind-google-popup');
+  const fallbackBindRow = document.getElementById('popup-fallback-bind-row');
+  const inputFallbackEmail = document.getElementById('popup-fallback-email');
+  const btnBindFallback = document.getElementById('btn-bind-fallback-popup');
+  const btnResetVault = document.getElementById('btn-reset-vault-popup');
+  const keyHint = document.getElementById('popup-key-hint');
   const btnSave = document.getElementById('btn-save-popup');
   const saveToast = document.getElementById('save-toast');
   const popupNotice = document.getElementById('popup-notice');
@@ -81,24 +88,87 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // Load existing configuration
-  chrome.storage.sync.get(
-    ['apiKey', 'model', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
-    (res) => {
-      if (chrome.runtime.lastError || !res) {
-        updateStatus('');
-        return;
-      }
-      inputApiKey.value = res.apiKey || '';
-      const loadedModel = sanitizeModel(res.model);
-      applyModelToUI(loadedModel);
+  let vaultStatus = {
+    bound: false,
+    accountMatch: false,
+    email: '',
+    hasKey: false,
+    backupCount: 0
+  };
 
-      checkShowFab.checked = res.showFab !== undefined ? res.showFab : true;
-      checkShowSelection.checked = res.showSelectionTooltip !== undefined ? res.showSelectionTooltip : true;
-      checkAutoFallback.checked = res.autoFallback !== undefined ? res.autoFallback : true;
-      checkAutoRead.checked = res.autoReadPage !== undefined ? res.autoReadPage : true;
-      checkBrainEnabled.checked = res.brainEnabled !== undefined ? res.brainEnabled : true;
-      updateStatus(res.apiKey);
+  function applyVaultStatusUI(status) {
+    vaultStatus = status || vaultStatus;
+    vaultCard?.classList.remove('locked', 'mismatch');
+    if (fallbackBindRow) fallbackBindRow.style.display = 'none';
+
+    if (!vaultStatus.bound) {
+      btnBindGoogle.style.display = 'block';
+      btnResetVault.style.display = 'none';
+      vaultBadge.textContent = 'First-time setup: Bind your Google account once to lock & protect your API key (no re-bind needed unless removed).';
+      inputApiKey.disabled = true;
+      inputApiKey.placeholder = 'Bind Google account first...';
+      updateStatus(false, 'Bind Google Account Required');
+      return;
+    }
+
+    if (!vaultStatus.accountMatch) {
+      vaultCard?.classList.add('mismatch');
+      btnBindGoogle.style.display = 'none';
+      btnResetVault.style.display = 'inline-block';
+      vaultBadge.textContent = `Account mismatch: locked to ${vaultStatus.email} (active Chrome account: ${vaultStatus.mismatchEmail || 'other'}). Switch Chrome profile or reset vault.`;
+      inputApiKey.disabled = true;
+      inputApiKey.placeholder = 'Vault locked for another account';
+      updateStatus(false, 'Account Mismatch');
+      return;
+    }
+
+    vaultCard?.classList.add('locked');
+    btnBindGoogle.style.display = 'none';
+    btnResetVault.style.display = 'inline-block';
+    inputApiKey.disabled = false;
+    inputApiKey.value = '';
+    vaultBadge.textContent = `🔒 Bound to ${vaultStatus.email} • 5 Protocol Locks Active`;
+
+    if (vaultStatus.hasKey) {
+      inputApiKey.placeholder = '•••••••••••••••••••• (Sealed — enter only to replace)';
+      if (keyHint) {
+        keyHint.textContent = vaultStatus.backupCount > 0
+          ? `Key sealed (${vaultStatus.backupCount} backup key(s)) and never displayed. Leave blank to keep existing key.`
+          : 'Key is sealed and never displayed again. Leave blank to keep existing key.';
+      }
+      updateStatus(true);
+    } else {
+      inputApiKey.placeholder = 'Paste Gemini API key (write-only, never displayed)';
+      if (keyHint) {
+        keyHint.textContent = 'Protected by 5 Protocol Locks. Once saved, your key is never revealed anywhere.';
+      }
+      updateStatus(false);
+    }
+  }
+
+  function refreshVaultStatus() {
+    if (typeof chrome?.runtime?.sendMessage !== 'function') return;
+    chrome.runtime.sendMessage({ type: 'GET_VAULT_STATUS' }, (resp) => {
+      if (chrome.runtime.lastError || !resp || !resp.ok) return;
+      applyVaultStatusUI(resp);
+    });
+  }
+
+  // Load non-secret preferences & sealed vault status (never loads plaintext API keys)
+  chrome.storage.sync.get(
+    ['model', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled'],
+    (res) => {
+      if (!chrome.runtime.lastError && res) {
+        const loadedModel = sanitizeModel(res.model);
+        applyModelToUI(loadedModel);
+
+        checkShowFab.checked = res.showFab !== undefined ? res.showFab : true;
+        checkShowSelection.checked = res.showSelectionTooltip !== undefined ? res.showSelectionTooltip : true;
+        checkAutoFallback.checked = res.autoFallback !== undefined ? res.autoFallback : true;
+        checkAutoRead.checked = res.autoReadPage !== undefined ? res.autoReadPage : true;
+        checkBrainEnabled.checked = res.brainEnabled !== undefined ? res.brainEnabled : true;
+      }
+      refreshVaultStatus();
     }
   );
 
@@ -110,15 +180,15 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function updateStatus(key, errorLabel = null) {
+  function updateStatus(ready, errorLabel = null) {
     if (errorLabel) {
       statusIndicator.classList.remove('ready');
       statusIndicator.classList.add('error');
       statusText.textContent = errorLabel;
-    } else if (key && key.trim().length >= 20) {
+    } else if (ready) {
       statusIndicator.classList.remove('error');
       statusIndicator.classList.add('ready');
-      statusText.textContent = 'Ready & Connected';
+      statusText.textContent = 'Account Bound & Sealed';
     } else {
       statusIndicator.classList.remove('ready', 'error');
       statusText.textContent = 'API Key Required';
@@ -146,38 +216,59 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // Toggle API key visibility
-  btnToggleKey.addEventListener('click', () => {
-    if (inputApiKey.type === 'password') {
-      inputApiKey.type = 'text';
-      btnToggleKey.textContent = '🔒';
-    } else {
-      inputApiKey.type = 'password';
-      btnToggleKey.textContent = '👁';
-    }
+  function handleBindAccount(fallbackEmail = '') {
+    showNotice('');
+    btnBindGoogle.disabled = true;
+    btnBindGoogle.textContent = 'Binding Google Account...';
+    chrome.runtime.sendMessage({ type: 'BIND_GOOGLE_ACCOUNT', fallbackEmail }, (resp) => {
+      btnBindGoogle.disabled = false;
+      btnBindGoogle.textContent = '🔗 Bind Google Account';
+      if (chrome.runtime.lastError || !resp) {
+        showNotice('Could not reach extension service worker to bind account.', true);
+        return;
+      }
+      if (!resp.ok) {
+        if (resp.needsChromeSignIn && fallbackBindRow) {
+          fallbackBindRow.style.display = 'flex';
+        }
+        showNotice(resp.error || 'Google account binding failed.', true);
+        return;
+      }
+      if (resp.status) applyVaultStatusUI(resp.status);
+      else refreshVaultStatus();
+      saveToast.textContent = resp.status?.hasKey
+        ? 'Bound & existing key sealed with 5 locks!'
+        : 'Google account bound! Now paste your API key.';
+      saveToast.classList.add('visible');
+      setTimeout(() => saveToast.classList.remove('visible'), 2500);
+    });
+  }
+
+  btnBindGoogle?.addEventListener('click', () => handleBindAccount(''));
+  btnBindFallback?.addEventListener('click', () => handleBindAccount(inputFallbackEmail?.value || ''));
+  btnResetVault?.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: 'RESET_VAULT' }, (resp) => {
+      if (chrome.runtime.lastError || !resp?.ok) return;
+      inputApiKey.value = '';
+      applyVaultStatusUI(resp.status);
+      showNotice('Vault reset and unbound.', false);
+    });
   });
 
-  function persistPopupSettings(payload, successText) {
+  function persistNonSecretSettings(payload, callback) {
     chrome.storage.sync.set(payload, () => {
       if (chrome.runtime.lastError) {
         showNotice(`Could not save settings: ${chrome.runtime.lastError.message}`, true);
         return;
       }
-      if (Object.prototype.hasOwnProperty.call(payload, 'apiKey')) {
-        updateStatus(payload.apiKey);
-      }
-      saveToast.textContent = successText || 'Saved successfully!';
-      saveToast.classList.add('visible');
-      setTimeout(() => {
-        saveToast.classList.remove('visible');
-      }, 2200);
+      if (callback) callback();
     });
   }
 
-  // Save Settings (with live key verification when API key is provided)
+  // Verify & Seal API key inside 5-Protocol Vault (key is wiped immediately from input and never shown again)
   btnSave.addEventListener('click', () => {
-    const key = normalizeApiKey(inputApiKey.value);
-    inputApiKey.value = key;
+    const newKey = normalizeApiKey(inputApiKey.value);
+    inputApiKey.value = '';
 
     let model = selectModel.value;
     if (model === 'custom') {
@@ -186,7 +277,7 @@ document.addEventListener('DOMContentLoaded', () => {
     model = sanitizeModel(model);
     applyModelToUI(model);
 
-    const basePayload = {
+    const prefsPayload = {
       model,
       showFab: checkShowFab.checked,
       showSelectionTooltip: checkShowSelection.checked,
@@ -197,41 +288,57 @@ document.addEventListener('DOMContentLoaded', () => {
 
     showNotice('');
 
-    if (!key || typeof chrome?.runtime?.sendMessage !== 'function') {
-      persistPopupSettings({ ...basePayload, apiKey: key }, 'Saved successfully!');
+    if (!vaultStatus.bound) {
+      persistNonSecretSettings(prefsPayload);
+      showNotice('Please click "Bind Google Account" above first before sealing an API key.', true);
+      return;
+    }
+
+    if (!newKey && vaultStatus.hasKey) {
+      persistNonSecretSettings(prefsPayload, () => {
+        saveToast.textContent = 'Settings updated (sealed key kept)!';
+        saveToast.classList.add('visible');
+        setTimeout(() => saveToast.classList.remove('visible'), 2200);
+      });
+      return;
+    }
+
+    if (!newKey && !vaultStatus.hasKey) {
+      persistNonSecretSettings(prefsPayload);
+      showNotice('Enter your Gemini API key once to lock it in the 5-Protocol Vault.', true);
       return;
     }
 
     btnSave.disabled = true;
-    btnSave.textContent = 'Verifying Key...';
-    statusText.textContent = 'Verifying API key...';
+    btnSave.textContent = 'Verifying & Locking...';
+    statusText.textContent = 'Verifying & sealing API key...';
 
-    chrome.runtime.sendMessage({ type: 'VERIFY_API_KEY', apiKey: key }, (resp) => {
+    chrome.runtime.sendMessage({ type: 'SAVE_AND_LOCK_KEYS', apiKey: newKey }, (resp) => {
       btnSave.disabled = false;
       btnSave.textContent = 'Verify & Save Settings';
 
-      if (chrome.runtime.lastError || !resp || resp.ok === undefined) {
-        persistPopupSettings({ ...basePayload, apiKey: key }, 'Saved successfully!');
+      if (chrome.runtime.lastError || !resp) {
+        showNotice('Could not reach service worker to verify & lock key.', true);
         return;
       }
 
-      if (resp.ok) {
-        const finalKey = resp.normalizedKey || key;
-        inputApiKey.value = finalKey;
-        persistPopupSettings({ ...basePayload, apiKey: finalKey }, 'Verified & saved!');
+      if (!resp.ok) {
+        persistNonSecretSettings(prefsPayload);
+        updateStatus(false, `API Key Error (${resp.status || 'Locked'})`);
+        showNotice(resp.error || 'Gemini API rejected this API key.', true);
         return;
       }
 
-      if (resp.networkError) {
-        persistPopupSettings({ ...basePayload, apiKey: key }, 'Saved (offline)');
-        showNotice('Saved settings, but could not reach Google Gemini API to verify key online.', true);
-        return;
-      }
-
-      // Explicitly rejected (e.g. 401, 400, 403)
-      persistPopupSettings(basePayload, 'Other settings saved (API key rejected)');
-      updateStatus(key, `API Key Error (${resp.status || 'Invalid'})`);
-      showNotice(resp.error || 'Gemini API rejected this API key.', true);
+      persistNonSecretSettings(prefsPayload, () => {
+        if (resp.vaultStatus) applyVaultStatusUI(resp.vaultStatus);
+        else refreshVaultStatus();
+        if (resp.networkWarning) {
+          showNotice(resp.networkWarning, true);
+        }
+        saveToast.textContent = 'Key verified & sealed with 5 Protocol Locks!';
+        saveToast.classList.add('visible');
+        setTimeout(() => saveToast.classList.remove('visible'), 2500);
+      });
     });
   });
 

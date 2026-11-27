@@ -7,7 +7,9 @@
     "storage",
     "activeTab",
     "scripting",
-    "contextMenus"
+    "contextMenus",
+    "identity",
+    "identity.email"
   ],
   "host_permissions": [
     "https://generativelanguage.googleapis.com/*",

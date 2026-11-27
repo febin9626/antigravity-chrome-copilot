@@ -13,6 +13,7 @@ An on-screen AI assistant extension for Google Chrome inspired by the Claude ext
 - **Persistent Brain Memory**: Save durable facts, preferences, and custom instructions across tabs and browser restarts (`chrome.storage.local`). Manage entries in the Brain slide-over panel, use `/remember <fact>`, `/forget <keyword>`, or `/brain`, or ask Antigravity in conversation to remember/forget something (with inline Undo pills).
 - **Deep Active-Tab Reading + Vision Screen Fallback**: Live recursive DOM walker traverses standard pages, open Shadow DOM, same-origin `<iframe>`s, and form/editor inputs; automatically reads the active tab on chat (toggleable via footer pill) and falls back to `chrome.tabs.captureVisibleTab` screen capture for canvas/PDF/image tabs (plus manual 📷 Capture Screen button).
 - **Indian University Textbook Math Typesetting**: Structures math/engineering/physics answers in step-by-step exam style (Given, To Find/Prove, Formula, Steps with `∵`/`∴`/`⇒`, Answer) and renders matrices, determinants, stacked fractions, square roots, subscripts/superscripts, and math symbols visually without raw LaTeX or computer syntax.
+- **Write-Only 5-Protocol API Key Vault & One-Time Google Account Binding**: Binds once to your Chrome Google Account (`chrome.identity`) and never requires re-binding unless the extension is removed. Once saved, the API key is cleared from inputs, never displayed again, never passed to host-page content scripts, and sealed inside `background.js` using a non-extractable IndexedDB AES-256-GCM master key, PBKDF2-SHA256 identity derivation, dual-layer AAD encryption, HMAC-SHA256 integrity checks, and header-only transport (`x-goog-api-key`).
 - **Rate-Limit Recovery (`429`) & High-Demand Bypass (`503`)**: Rotates sequentially across healthy Gemini model buckets on `429` without bursting RPM, honors server `Retry-After` delays with bounded auto-wait countdowns, condenses older webpage dumps & images to protect TPM quota, rotates across optional backup project API keys, and races top healthy models cleanly on `503`.
 - **Selection Tooltip ("Ask Antigravity")**: Highlight any text on any page to pop up an instant action tooltip.
 - **Real-Time Streaming Output & Copy**: Streams responses token-by-token via Gemini SSE, ignores internal thought tokens (`part.thought`), and provides per-code-block and full-answer copy buttons.
@@ -64,9 +65,10 @@ antigravity-chrome-copilot/
      ```
      /home/febin/.gemini/antigravity/scratch/antigravity-chrome-copilot
      ```
-4. **Configure Your Gemini API Key**:
-   - Click the Antigravity icon in your Chrome toolbar (or click the floating side tab on any webpage and click **Enter Key** / ⚙️).
-   - Enter your [Google AI Studio API Key](https://aistudio.google.com/app/apikey) and click **Save Settings**.
+4. **Bind Google Account & Seal Your Gemini API Key**:
+   - Click the Antigravity icon in your Chrome toolbar (or press `Alt + A` on any webpage and open **Settings**).
+   - Click **Bind Google Account** (one-time binding per extension installation).
+   - Enter your [Google AI Studio API Key](https://aistudio.google.com/api-keys) and click **Verify & Save Settings** (the key is sealed immediately and never displayed again).
 5. **Use Anywhere**:
    - Press `Alt + A` or click the purple floating tab on the right edge of any webpage to open the copilot!
    - Highlight any text to see the instant action tooltip.

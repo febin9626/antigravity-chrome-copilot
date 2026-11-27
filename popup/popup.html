@@ -35,15 +35,25 @@
     <div class="section-divider"></div>
 
     <div class="form-section">
+      <div id="popup-vault-card" class="vault-card">
+        <div id="popup-vault-badge" class="vault-badge">Checking Google account binding...</div>
+        <button type="button" id="btn-bind-google-popup" class="btn-bind" style="display: none;">🔗 Bind Google Account</button>
+        <div id="popup-fallback-bind-row" class="fallback-bind-row" style="display: none;">
+          <input type="email" id="popup-fallback-email" class="form-input" placeholder="Enter your Google email (e.g. name@gmail.com)">
+          <button type="button" id="btn-bind-fallback-popup" class="btn-bind">Bind Email to Profile</button>
+        </div>
+        <button type="button" id="btn-reset-vault-popup" class="btn-reset-vault" style="display: none;">Reset & Unbind Vault</button>
+      </div>
+
       <div class="form-group">
         <label for="popup-api-key" class="form-label">
-          Google Gemini API Key
+          Google Gemini API Key (Write-Only 🔒)
           <a href="https://aistudio.google.com/api-keys" target="_blank" class="helper-link">Get Free Key ↗</a>
         </label>
         <div class="input-wrapper">
-          <input type="password" id="popup-api-key" placeholder="AIza... or AQ...." spellcheck="false">
-          <button type="button" id="btn-toggle-key-visibility" class="btn-eye" title="Toggle visibility">👁</button>
+          <input type="password" id="popup-api-key" placeholder="Paste Gemini key (never displayed after lock)" spellcheck="false" autocomplete="off">
         </div>
+        <div id="popup-key-hint" class="key-hint">Protected by 5 Protocol Locks. Once saved, the key is never revealed.</div>
       </div>
 
       <div class="form-group">
