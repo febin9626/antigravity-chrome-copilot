@@ -27,6 +27,15 @@ function sanitizeModel(m) {
   return m;
 }
 
+function normalizeApiKey(raw) {
+  let k = String(raw || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+  k = k.replace(/^(?:export\s+)?(?:GEMINI_API_KEY|GOOGLE_API_KEY)\s*=\s*/i, '');
+  k = k.replace(/^x-goog-api-key\s*:\s*/i, '');
+  k = k.replace(/^Bearer\s+/i, '');
+  k = k.trim().replace(/^(['"`])(.*)\1$/, '$2').replace(/\s+/g, '');
+  return k;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   const statusIndicator = document.getElementById('status-indicator');
   const statusText = document.getElementById('status-text');
@@ -96,23 +105,40 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function updateStatus(key) {
-    if (key && key.trim().length > 10) {
+  function updateStatus(key, errorLabel = null) {
+    if (errorLabel) {
+      statusIndicator.classList.remove('ready');
+      statusIndicator.classList.add('error');
+      statusText.textContent = errorLabel;
+    } else if (key && key.trim().length >= 20) {
+      statusIndicator.classList.remove('error');
       statusIndicator.classList.add('ready');
       statusText.textContent = 'Ready & Connected';
     } else {
-      statusIndicator.classList.remove('ready');
+      statusIndicator.classList.remove('ready', 'error');
       statusText.textContent = 'API Key Required';
     }
   }
 
-  function showNotice(msg) {
+  let noticeTimer = null;
+  function showNotice(msg, persist = false) {
     if (!popupNotice) return;
+    if (noticeTimer) {
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+    if (!msg) {
+      popupNotice.textContent = '';
+      popupNotice.classList.remove('visible');
+      return;
+    }
     popupNotice.textContent = msg;
     popupNotice.classList.add('visible');
-    setTimeout(() => {
-      popupNotice.classList.remove('visible');
-    }, 3500);
+    if (!persist) {
+      noticeTimer = setTimeout(() => {
+        popupNotice.classList.remove('visible');
+      }, 3500);
+    }
   }
 
   // Toggle API key visibility
@@ -126,9 +152,28 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // Save Settings
+  function persistPopupSettings(payload, successText) {
+    chrome.storage.sync.set(payload, () => {
+      if (chrome.runtime.lastError) {
+        showNotice(`Could not save settings: ${chrome.runtime.lastError.message}`, true);
+        return;
+      }
+      if (Object.prototype.hasOwnProperty.call(payload, 'apiKey')) {
+        updateStatus(payload.apiKey);
+      }
+      saveToast.textContent = successText || 'Saved successfully!';
+      saveToast.classList.add('visible');
+      setTimeout(() => {
+        saveToast.classList.remove('visible');
+      }, 2200);
+    });
+  }
+
+  // Save Settings (with live key verification when API key is provided)
   btnSave.addEventListener('click', () => {
-    const key = inputApiKey.value.trim();
+    const key = normalizeApiKey(inputApiKey.value);
+    inputApiKey.value = key;
+
     let model = selectModel.value;
     if (model === 'custom') {
       model = inputCustomModel.value.trim() || 'gemini-4-hydrogen';
@@ -136,34 +181,53 @@ document.addEventListener('DOMContentLoaded', () => {
     model = sanitizeModel(model);
     applyModelToUI(model);
 
-    const showFab = checkShowFab.checked;
-    const showSelectionTooltip = checkShowSelection.checked;
-    const autoFallback = checkAutoFallback.checked;
-    const autoReadPage = checkAutoRead.checked;
-    const brainEnabled = checkBrainEnabled.checked;
+    const basePayload = {
+      model,
+      showFab: checkShowFab.checked,
+      showSelectionTooltip: checkShowSelection.checked,
+      autoFallback: checkAutoFallback.checked,
+      autoReadPage: checkAutoRead.checked,
+      brainEnabled: checkBrainEnabled.checked
+    };
 
-    chrome.storage.sync.set(
-      {
-        apiKey: key,
-        model,
-        showFab,
-        showSelectionTooltip,
-        autoFallback,
-        autoReadPage,
-        brainEnabled
-      },
-      () => {
-        if (chrome.runtime.lastError) {
-          showNotice(`Could not save settings: ${chrome.runtime.lastError.message}`);
-          return;
-        }
-        updateStatus(key);
-        saveToast.classList.add('visible');
-        setTimeout(() => {
-          saveToast.classList.remove('visible');
-        }, 2000);
+    showNotice('');
+
+    if (!key || typeof chrome?.runtime?.sendMessage !== 'function') {
+      persistPopupSettings({ ...basePayload, apiKey: key }, 'Saved successfully!');
+      return;
+    }
+
+    btnSave.disabled = true;
+    btnSave.textContent = 'Verifying Key...';
+    statusText.textContent = 'Verifying API key...';
+
+    chrome.runtime.sendMessage({ type: 'VERIFY_API_KEY', apiKey: key }, (resp) => {
+      btnSave.disabled = false;
+      btnSave.textContent = 'Verify & Save Settings';
+
+      if (chrome.runtime.lastError || !resp || resp.ok === undefined) {
+        persistPopupSettings({ ...basePayload, apiKey: key }, 'Saved successfully!');
+        return;
       }
-    );
+
+      if (resp.ok) {
+        const finalKey = resp.normalizedKey || key;
+        inputApiKey.value = finalKey;
+        persistPopupSettings({ ...basePayload, apiKey: finalKey }, 'Verified & saved!');
+        return;
+      }
+
+      if (resp.networkError) {
+        persistPopupSettings({ ...basePayload, apiKey: key }, 'Saved (offline)');
+        showNotice('Saved settings, but could not reach Google Gemini API to verify key online.', true);
+        return;
+      }
+
+      // Explicitly rejected (e.g. 401, 400, 403)
+      persistPopupSettings(basePayload, 'Other settings saved (API key rejected)');
+      updateStatus(key, `API Key Error (${resp.status || 'Invalid'})`);
+      showNotice(resp.error || 'Gemini API rejected this API key.', true);
+    });
   });
 
   async function sendToTabOrInject(tab, payload) {

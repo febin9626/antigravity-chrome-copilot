@@ -75,6 +75,13 @@ body {
   background: #10b981;
   box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
 }
+.status-indicator.error {
+  color: #fca5a5;
+}
+.status-indicator.error .status-dot {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.6);
+}
 
 .quick-launch-card {
   display: flex;
@@ -254,6 +261,23 @@ body {
 }
 
 .save-toast.visible {
+  display: block;
+}
+
+.popup-notice {
+  display: none;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: left;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: 6px;
+  padding: 8px;
+  word-break: break-word;
+}
+
+.popup-notice.visible {
   display: block;
 }
 

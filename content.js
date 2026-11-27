@@ -70,6 +70,15 @@
     return instr;
   }
 
+  function normalizeApiKey(raw) {
+    let k = String(raw || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    k = k.replace(/^(?:export\s+)?(?:GEMINI_API_KEY|GOOGLE_API_KEY)\s*=\s*/i, '');
+    k = k.replace(/^x-goog-api-key\s*:\s*/i, '');
+    k = k.replace(/^Bearer\s+/i, '');
+    k = k.trim().replace(/^(['"`])(.*)\1$/, '$2').replace(/\s+/g, '');
+    return k;
+  }
+
   let lastInjectedPageKey = null;
 
   let config = {
@@ -404,6 +413,37 @@
     }
     .btn-save-settings:hover {
       background: #4f46e5;
+    }
+    .btn-save-settings:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+    .settings-key-status {
+      display: none;
+      font-size: 11px;
+      line-height: 1.45;
+      padding: 8px 10px;
+      border-radius: 6px;
+      margin-bottom: 12px;
+      word-break: break-word;
+    }
+    .settings-key-status.error {
+      display: block;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+    }
+    .settings-key-status.ok {
+      display: block;
+      background: rgba(16, 185, 129, 0.14);
+      border: 1px solid rgba(16, 185, 129, 0.4);
+      color: #6ee7b7;
+    }
+    .settings-key-status.info {
+      display: block;
+      background: rgba(99, 102, 241, 0.15);
+      border: 1px solid rgba(99, 102, 241, 0.4);
+      color: #c7d2fe;
     }
 
     /* Chat Messages Container */
@@ -1336,8 +1376,8 @@
       <div class="settings-title">Copilot Settings</div>
       <div class="form-group">
         <label class="form-label">Google Gemini API Key</label>
-        <input type="password" id="input-api-key" class="form-input" placeholder="AIzaSy...">
-        <div style="font-size: 11px; color: #64748b; margin-top: 4px;">Get your key from Google AI Studio. Stored securely in Chrome sync storage.</div>
+        <input type="password" id="input-api-key" class="form-input" placeholder="AIza... or AQ....">
+        <div style="font-size: 11px; color: #64748b; margin-top: 4px;">Create a Gemini API key at aistudio.google.com/api-keys. Stored in Chrome sync storage.</div>
       </div>
       <div class="form-group">
         <label class="form-label">Model Selection</label>
@@ -1382,7 +1422,8 @@
           <input type="checkbox" id="check-brain-enabled"> Use Brain Memory across tabs
         </label>
       </div>
-      <button class="btn-save-settings" id="btn-save-settings">Save Settings</button>
+      <div id="settings-key-status" class="settings-key-status"></div>
+      <button class="btn-save-settings" id="btn-save-settings">Verify & Save Settings</button>
     </div>
 
     <div class="chat-messages" id="chat-messages">
@@ -1453,6 +1494,7 @@
   const brainListEl = shadow.getElementById('brain-list');
   const settingsPanel = shadow.getElementById('settings-panel');
   const inputApiKey = shadow.getElementById('input-api-key');
+  const settingsKeyStatus = shadow.getElementById('settings-key-status');
   const selectModel = shadow.getElementById('select-model');
   const inputCustomModel = shadow.getElementById('input-custom-model');
   const inputInstructions = shadow.getElementById('input-instructions');
@@ -1646,6 +1688,7 @@
           config = {
             ...config,
             ...res,
+            apiKey: normalizeApiKey(res.apiKey),
             model: sanitizeModel(res.model),
             systemInstruction: sanitizeInstruction(res.systemInstruction),
             autoFallback: res.autoFallback !== undefined ? res.autoFallback : true,
@@ -1656,6 +1699,7 @@
           updateModelBadge();
           updateAutoReadPill();
           updateBrainBadge();
+          checkApiKeyStatus();
         }
       );
       if (chrome.storage.local?.get) {
@@ -1680,7 +1724,8 @@
   function onStorageChanged(changes, area) {
     if (area === 'sync') {
       for (const [key, change] of Object.entries(changes)) {
-        if (key === 'model') config.model = sanitizeModel(change.newValue);
+        if (key === 'apiKey') config.apiKey = normalizeApiKey(change.newValue);
+        else if (key === 'model') config.model = sanitizeModel(change.newValue);
         else if (key === 'systemInstruction') config.systemInstruction = sanitizeInstruction(change.newValue);
         else config[key] = change.newValue;
       }
@@ -1688,6 +1733,7 @@
       updateModelBadge();
       updateAutoReadPill();
       updateBrainBadge();
+      checkApiKeyStatus();
     } else if (area === 'local' && changes.antigravityMemories) {
       const next = changes.antigravityMemories.newValue;
       if (Array.isArray(next)) {
@@ -1811,7 +1857,19 @@
     }
   });
 
+  function setSettingsKeyStatus(kind, msg) {
+    if (!settingsKeyStatus) return;
+    settingsKeyStatus.className = 'settings-key-status';
+    if (!msg) {
+      settingsKeyStatus.textContent = '';
+      return;
+    }
+    if (kind) settingsKeyStatus.classList.add(kind);
+    settingsKeyStatus.textContent = msg;
+  }
+
   function populateSettingsForm() {
+    setSettingsKeyStatus('', '');
     inputApiKey.value = config.apiKey || '';
     inputInstructions.value = config.systemInstruction || '';
     checkShowFab.checked = config.showFab;
@@ -1847,15 +1905,46 @@
     inputApiKey.focus();
   });
 
+  function persistDrawerSettings(payload, { closePanel = true } = {}) {
+    if (!isExtensionAlive()) {
+      settingsPanel.classList.remove('active');
+      showReloadBanner();
+      return;
+    }
+    try {
+      chrome.storage.sync.set(payload, () => {
+        if (chrome.runtime.lastError) {
+          setSettingsKeyStatus('error', `Could not save settings: ${chrome.runtime.lastError.message}`);
+          return;
+        }
+        config = { ...config, ...payload };
+        checkApiKeyStatus();
+        updateFabVisibility();
+        updateModelBadge();
+        updateAutoReadPill();
+        updateBrainBadge();
+        if (closePanel) {
+          setSettingsKeyStatus('', '');
+          settingsPanel.classList.remove('active');
+        }
+      });
+    } catch {
+      settingsPanel.classList.remove('active');
+      showReloadBanner();
+    }
+  }
+
   btnSaveSettings.addEventListener('click', () => {
+    const cleanedKey = normalizeApiKey(inputApiKey.value);
+    inputApiKey.value = cleanedKey;
+
     let chosenModel = selectModel.value;
     if (chosenModel === 'custom') {
       chosenModel = inputCustomModel.value.trim() || 'gemini-4-hydrogen';
     }
     chosenModel = sanitizeModel(chosenModel);
 
-    const newConfig = {
-      apiKey: inputApiKey.value.trim(),
+    const baseConfig = {
       model: chosenModel,
       systemInstruction: sanitizeInstruction(inputInstructions.value.trim()),
       showFab: checkShowFab.checked,
@@ -1864,30 +1953,53 @@
       autoReadPage: checkAutoRead.checked,
       brainEnabled: checkBrainEnabled.checked
     };
+
     if (!isExtensionAlive()) {
       settingsPanel.classList.remove('active');
       showReloadBanner();
       return;
     }
 
+    if (!cleanedKey || typeof chrome?.runtime?.sendMessage !== 'function') {
+      persistDrawerSettings({ ...baseConfig, apiKey: cleanedKey }, { closePanel: true });
+      return;
+    }
+
+    btnSaveSettings.disabled = true;
+    btnSaveSettings.textContent = 'Verifying Key...';
+    setSettingsKeyStatus('info', 'Verifying Gemini API key...');
+
     try {
-      chrome.storage.sync.set(newConfig, () => {
-        if (chrome.runtime.lastError) {
-          configBanner.innerHTML = `<span>Could not save settings: ${escapeHtml(chrome.runtime.lastError.message)}</span>`;
-          configBanner.classList.add('active');
+      chrome.runtime.sendMessage({ type: 'VERIFY_API_KEY', apiKey: cleanedKey }, (resp) => {
+        btnSaveSettings.disabled = false;
+        btnSaveSettings.textContent = 'Verify & Save Settings';
+
+        if (chrome.runtime.lastError || !resp || resp.ok === undefined) {
+          persistDrawerSettings({ ...baseConfig, apiKey: cleanedKey }, { closePanel: true });
           return;
         }
-        config = { ...config, ...newConfig };
-        settingsPanel.classList.remove('active');
-        checkApiKeyStatus();
-        updateFabVisibility();
-        updateModelBadge();
-        updateAutoReadPill();
-        updateBrainBadge();
+
+        if (resp.ok) {
+          const finalKey = resp.normalizedKey || cleanedKey;
+          inputApiKey.value = finalKey;
+          persistDrawerSettings({ ...baseConfig, apiKey: finalKey }, { closePanel: true });
+          return;
+        }
+
+        if (resp.networkError) {
+          persistDrawerSettings({ ...baseConfig, apiKey: cleanedKey }, { closePanel: false });
+          setSettingsKeyStatus('info', 'Settings saved, but could not verify key offline.');
+          return;
+        }
+
+        // Key was explicitly rejected (e.g., 401/400/403): save other preferences and keep Settings open
+        persistDrawerSettings(baseConfig, { closePanel: false });
+        setSettingsKeyStatus('error', resp.error || 'Gemini API rejected this API key.');
       });
     } catch {
-      settingsPanel.classList.remove('active');
-      showReloadBanner();
+      btnSaveSettings.disabled = false;
+      btnSaveSettings.textContent = 'Verify & Save Settings';
+      persistDrawerSettings({ ...baseConfig, apiKey: cleanedKey }, { closePanel: true });
     }
   });
 
@@ -3125,18 +3237,38 @@
     });
   }
 
-  function renderErrorInBubble(modelBubble, errorMessage, userTurn) {
-    modelBubble.innerHTML = `
-      <div class="error-box">
-        <div>⚠️ ${escapeHtml(errorMessage)}</div>
-        <div class="error-actions">
+  function renderErrorInBubble(modelBubble, errorMessage, userTurn, status = 0) {
+    const isAuthIssue =
+      status === 401 ||
+      status === 403 ||
+      (status === 400 && /api key|oauth|authentication/i.test(errorMessage || '')) ||
+      /\(401\)|\(403\)|API key not valid|Missing Gemini API Key/i.test(errorMessage || '');
+
+    const actionsHtml = isAuthIssue
+      ? `
+          <button class="error-action-btn" data-action="open-settings">⚙️ Check API Key</button>
+          <button class="error-action-btn" data-action="retry-current">↻ Retry</button>
+        `
+      : `
           <button class="error-action-btn" data-action="retry-current">↻ Retry</button>
           <button class="error-action-btn" data-action="retry-flash">⚡ Try Gemini 3.8 Flash</button>
           <button class="error-action-btn" data-action="retry-lite">🚀 Try Flash-Lite</button>
-        </div>
+        `;
+
+    modelBubble.innerHTML = `
+      <div class="error-box">
+        <div>⚠️ ${escapeHtml(errorMessage)}</div>
+        <div class="error-actions">${actionsHtml}</div>
       </div>
     `;
 
+    modelBubble.querySelector('[data-action="open-settings"]')?.addEventListener('click', () => {
+      brainPanel.classList.remove('active');
+      populateSettingsForm();
+      setSettingsKeyStatus('error', errorMessage);
+      settingsPanel.classList.add('active');
+      inputApiKey.focus();
+    });
     modelBubble.querySelector('[data-action="retry-current"]')?.addEventListener('click', () => {
       streamTurn(userTurn, modelBubble, config.model);
     });
@@ -3282,7 +3414,7 @@
         state.finished = true;
         cursor.remove();
         rollbackUserTurn(userTurn);
-        renderErrorInBubble(modelBubble, msg.error, userTurn);
+        renderErrorInBubble(modelBubble, msg.error, userTurn, msg.status || 0);
         resetStreamingButton();
         activeStreamState = null;
         if (currentPort) {

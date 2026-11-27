@@ -67,6 +67,102 @@ function sanitizeInstruction(instr) {
   return instr;
 }
 
+function normalizeApiKey(raw) {
+  let k = String(raw || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+  k = k.replace(/^(?:export\s+)?(?:GEMINI_API_KEY|GOOGLE_API_KEY)\s*=\s*/i, '');
+  k = k.replace(/^x-goog-api-key\s*:\s*/i, '');
+  k = k.replace(/^Bearer\s+/i, '');
+  k = k.trim().replace(/^(['"`])(.*)\1$/, '$2').replace(/\s+/g, '');
+  return k;
+}
+
+function validateApiKeyFormat(cleanKey) {
+  if (!cleanKey) {
+    return 'Missing Gemini API Key. Click ⚙️ in Antigravity or the extension popup to enter your key.';
+  }
+  if (cleanKey.startsWith('ya29.')) {
+    return 'OAuth access tokens (ya29....) are not supported. Paste a Gemini API key from Google AI Studio (aistudio.google.com/api-keys).';
+  }
+  if (/[^\x21-\x7E]/.test(cleanKey)) {
+    return 'API key contains invalid non-ASCII characters or whitespace. Copy the raw key again from Google AI Studio.';
+  }
+  if (cleanKey.length < 20) {
+    return 'API key looks too short or incomplete. Copy the full key from Google AI Studio.';
+  }
+  return null;
+}
+
+async function parseGeminiError(response) {
+  let detail = response.statusText || '';
+  let reason = '';
+  try {
+    const body = await response.json();
+    const err = Array.isArray(body) ? body[0]?.error : body?.error;
+    if (err) {
+      detail = err.message || detail;
+      const errInfo = Array.isArray(err.details)
+        ? err.details.find((d) => d?.reason)
+        : null;
+      reason = errInfo?.reason || err.status || '';
+    }
+  } catch {
+    // Ignore non-JSON error body
+  }
+  return { detail, reason };
+}
+
+function formatGeminiError(status, detail, reason = '') {
+  const base = `Gemini API error (${status}): ${detail || 'Request failed'}`;
+  if (status === 401 || reason === 'ACCESS_TOKEN_TYPE_UNSUPPORTED' || reason === 'CREDENTIALS_MISSING') {
+    return `${base} — Verify that: (1) you copied an active key from Google AI Studio (aistudio.google.com/api-keys), not an expired/revoked key, OAuth token, or Vertex AI-only key; (2) if restricted in Google Cloud Console, allow "Generative Language API" (not "Gemini API").`;
+  }
+  if (status === 400 && reason === 'API_KEY_INVALID') {
+    return `${base} — Double-check the full key from Google AI Studio with no extra text or quotes.`;
+  }
+  return base;
+}
+
+async function verifyApiKey(rawKey) {
+  const normalizedKey = normalizeApiKey(rawKey);
+  const formatErr = validateApiKeyFormat(normalizedKey);
+  if (formatErr) {
+    return {
+      ok: false,
+      status: 400,
+      invalidFormat: true,
+      normalizedKey,
+      error: formatErr
+    };
+  }
+
+  try {
+    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', {
+      method: 'GET',
+      headers: {
+        'x-goog-api-key': normalizedKey
+      }
+    });
+    if (response.ok) {
+      return { ok: true, status: 200, normalizedKey };
+    }
+    const { detail, reason } = await parseGeminiError(response);
+    return {
+      ok: false,
+      status: response.status,
+      reason,
+      normalizedKey,
+      error: formatGeminiError(response.status, detail, reason)
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      networkError: true,
+      normalizedKey,
+      error: err?.message || 'Network error while verifying Gemini API key.'
+    };
+  }
+}
+
 function sleepWithAbort(ms, signal) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -99,7 +195,7 @@ chrome.runtime.onInstalled.addListener(() => {
     (res) => {
       if (chrome.runtime.lastError || !res) return;
       const defaults = {
-        apiKey: res.apiKey || '',
+        apiKey: normalizeApiKey(res.apiKey),
         model: sanitizeModel(res.model),
         systemInstruction: sanitizeInstruction(res.systemInstruction),
         showFab: res.showFab !== undefined ? res.showFab : true,
@@ -160,7 +256,7 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-// Handle screenshot capture requests for visual/canvas/PDF page reading
+// Handle screenshot capture and API key verification requests
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'CAPTURE_SCREENSHOT') {
     const windowId = sender.tab?.windowId;
@@ -172,6 +268,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true, mimeType: 'image/jpeg', data: base64 });
       }
     });
+    return true;
+  }
+  if (msg?.type === 'VERIFY_API_KEY') {
+    verifyApiKey(msg.apiKey).then(sendResponse);
     return true;
   }
 });
@@ -231,35 +331,34 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
 });
 
+async function callStreamGenerate({ apiKey, modelName, requestBody, signal }) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:streamGenerateContent?alt=sse`;
+  return fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey
+    },
+    body: JSON.stringify(requestBody),
+    signal
+  });
+}
+
 async function attemptModelStream({ apiKey, modelName, requestBody, signal, port, maxAttempts }) {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:streamGenerateContent?key=${encodeURIComponent(apiKey)}&alt=sse`;
   let lastError = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(requestBody),
-      signal
-    });
+    const response = await callStreamGenerate({ apiKey, modelName, requestBody, signal });
 
     if (response.ok) {
       return { ok: true, response };
     }
 
-    let errDetail = '';
-    try {
-      const errJson = await response.json();
-      errDetail = errJson.error?.message || response.statusText;
-    } catch {
-      errDetail = response.statusText;
-    }
-
+    const { detail, reason } = await parseGeminiError(response);
     lastError = {
       status: response.status,
-      message: `Gemini API error (${response.status}): ${errDetail}`
+      reason,
+      message: formatGeminiError(response.status, detail, reason)
     };
 
     if (RETRYABLE_STATUSES.has(response.status) && attempt < maxAttempts) {
@@ -297,11 +396,10 @@ async function raceFallbackModels({ apiKey, models, requestBody, parentSignal })
       const childController = new AbortController();
       controllers.push(childController);
 
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:streamGenerateContent?key=${encodeURIComponent(apiKey)}&alt=sse`;
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestBody),
+      const response = await callStreamGenerate({
+        apiKey,
+        modelName,
+        requestBody,
         signal: childController.signal
       });
 
@@ -309,16 +407,11 @@ async function raceFallbackModels({ apiKey, models, requestBody, parentSignal })
         return { modelName, response, controller: childController };
       }
 
-      let errDetail = '';
-      try {
-        const errJson = await response.json();
-        errDetail = errJson.error?.message || response.statusText;
-      } catch {
-        errDetail = response.statusText;
-      }
+      const { detail, reason } = await parseGeminiError(response);
       const errObj = {
         status: response.status,
-        message: `Gemini API error (${response.status}): ${errDetail}`
+        reason,
+        message: formatGeminiError(response.status, detail, reason)
       };
       if (FALLBACK_STATUSES.has(response.status)) {
         markModelUnhealthy(modelName, response.status);
@@ -363,11 +456,14 @@ chrome.runtime.onConnect.addListener((port) => {
     if (msg.type !== 'GENERATE') return;
 
     const { apiKey, model, contents, systemInstruction, autoFallback, bypassCooldown } = msg;
+    const cleanKey = normalizeApiKey(apiKey);
+    const keyFormatError = validateApiKeyFormat(cleanKey);
 
-    if (!apiKey) {
+    if (keyFormatError) {
       safePost(port, {
         type: 'ERROR',
-        error: 'Missing Gemini API Key. Please click the ⚙️ icon in Antigravity or the extension popup to set your key.'
+        status: 400,
+        error: keyFormatError
       });
       return;
     }
@@ -407,7 +503,7 @@ chrome.runtime.onConnect.addListener((port) => {
         shouldTryFallback = true;
       } else {
         const result = await attemptModelStream({
-          apiKey,
+          apiKey: cleanKey,
           modelName: primaryModel,
           requestBody,
           signal: abortController.signal,
@@ -433,7 +529,7 @@ chrome.runtime.onConnect.addListener((port) => {
         const preferred = preferredFallbackByPrimary.get(primaryModel);
         if (preferred && !isModelInCooldown(preferred)) {
           const prefResult = await attemptModelStream({
-            apiKey,
+            apiKey: cleanKey,
             modelName: preferred,
             requestBody,
             signal: abortController.signal,
@@ -461,7 +557,7 @@ chrome.runtime.onConnect.addListener((port) => {
           });
 
           const raceResult = await raceFallbackModels({
-            apiKey,
+            apiKey: cleanKey,
             models: racePool,
             requestBody,
             parentSignal: abortController.signal
