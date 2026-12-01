@@ -48,8 +48,8 @@ function getFallbackChain(primaryModel) {
   return result;
 }
 
-const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
-const FALLBACK_STATUSES = new Set([429, 500, 502, 503, 504, 404]);
+const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const FALLBACK_STATUSES = new Set([408, 429, 500, 502, 503, 504, 404]);
 
 // Fast-bypass cache: tracks unhealthy (keyId::model) pairs cleanly without storing raw keys
 const unhealthyModelUntil = new Map();
@@ -100,6 +100,16 @@ function isModelTierOrMissingError(status, detail = '', reason = '') {
   return false;
 }
 
+function isPayloadOrCompatError(status, detail = '', reason = '') {
+  if (status === 413 || status === 422) return true;
+  if (status === 400 && reason !== 'API_KEY_INVALID') {
+    return /token|context|too large|size|limit|exceed|alternat|role|system_instruction|developer_instruction|inline_data|image|invalid_argument|malformed|empty/i.test(
+      `${reason} ${detail}`
+    );
+  }
+  return false;
+}
+
 function isFallbackableError(err) {
   if (!err) return false;
   return FALLBACK_STATUSES.has(err.status) || isModelTierOrMissingError(err.status, err.detail || err.message, err.reason);
@@ -130,12 +140,17 @@ const PREV_DEFAULT_SYSTEM_INSTRUCTION =
   '(1) Structure cleanly with Given, To Find / To Prove, Formula, Step-by-Step Solution (using symbols like ∵, ∴, ⇒), and a final Answer or Hence Proved. ' +
   '(2) Never use computer programming notation (no * for multiplication, no sqrt(), raw ^, !=, or <=). Write genuine mathematical notation using clean math expressions ($...$ / $$...$$) and standard textbook symbols so equations, fractions, and matrices render visually.';
 
-const DEFAULT_SYSTEM_INSTRUCTION =
+const PREV2_DEFAULT_SYSTEM_INSTRUCTION =
   'You are Antigravity, an intelligent on-screen copilot. Keep responses insightful, well-structured, and concise. Format output using clean Markdown. ' +
   'When answering mathematics, engineering math, or physics numerical questions, always present solutions in Indian University exam/textbook style: ' +
   '(1) Structure cleanly with Given, To Find / To Prove, Formula, Step-by-Step Solution (using symbols like ∵, ∴, ⇒), and a final Answer or Hence Proved. ' +
   '(2) Never use computer programming notation (no * for multiplication, no sqrt(), raw ^, !=, or <=). Write genuine mathematical notation using clean math expressions ($...$ / $$...$$) and standard textbook symbols so equations, fractions, and matrices render visually. ' +
   '(3) When generating code or terminal/text snippets for websites that block copy/paste, also include a ready-to-run Linux Konsole/Terminal AutoType command (e.g. `for i in 5 4 3 2 1; do sleep 1; done; printf \'%s\' \'<BASE64>\' | base64 -d | xdotool type --clearmodifiers --delay 12 --file -` or using the saved `autotype/autotype.sh`) so the user can auto-type without pasting.';
+
+const DEFAULT_SYSTEM_INSTRUCTION =
+  PREV2_DEFAULT_SYSTEM_INSTRUCTION +
+  ' ' +
+  '(4) Before finalizing any answer, silently re-verify every equation step, sign, unit, code syntax, import, variable name, edge case, and Konsole command against the prompt, screenshots, `[MISTAKE GUARD RULES]`, and `[FAILED ATTEMPTS IN THIS CONVERSATION]`. If the user reports an error or wrong answer, NEVER repeat the failing approach — diagnose the root cause cleanly and emit `[[GUARD: mistake to avoid -> verified working fix]]` so the same error is never repeated again.';
 
 function sanitizeModel(model) {
   if (!model || OUTDATED_MODELS.includes(model)) {
@@ -149,7 +164,12 @@ function sanitizeModel(model) {
 
 function sanitizeInstruction(instr) {
   const trimmed = instr ? instr.trim() : '';
-  if (!trimmed || trimmed === LEGACY_SYSTEM_INSTRUCTION || trimmed === PREV_DEFAULT_SYSTEM_INSTRUCTION) {
+  if (
+    !trimmed ||
+    trimmed === LEGACY_SYSTEM_INSTRUCTION ||
+    trimmed === PREV_DEFAULT_SYSTEM_INSTRUCTION ||
+    trimmed === PREV2_DEFAULT_SYSTEM_INSTRUCTION
+  ) {
     return DEFAULT_SYSTEM_INSTRUCTION;
   }
   return instr;
@@ -252,6 +272,9 @@ function formatGeminiError(status, detail, reason = '') {
   }
   if (status === 400 && reason === 'API_KEY_INVALID') {
     return `${base} — Double-check the full key from Google AI Studio with no extra text or quotes.`;
+  }
+  if (status === 408 || reason === 'NETWORK_ERROR') {
+    return `${base} — Temporary network drop or request timeout. Retrying cleanly will resume without losing your chat.`;
   }
   if (status === 429) {
     return `${base} — All available Gemini models on your configured API key(s)/project exhausted their server quota (RPM/TPM/RPD). Wait briefly, add backup project API keys in Settings, or link Cloud billing for higher Tier 1+ limits.`;
@@ -762,15 +785,17 @@ function normalizeBrainMemoryList(rawList) {
   for (const item of rawList) {
     const text = String(item?.text || '').replace(/\s+/g, ' ').trim();
     if (!text) continue;
-    const key = text.toLowerCase();
+    const kind = item?.kind === 'guard' ? 'guard' : 'memory';
+    const key = `${kind}:${text.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({
       id: String(item?.id || `mem_${Date.now()}_${out.length}`),
       text,
+      kind,
       createdAt: Number(item?.createdAt) || Date.now()
     });
-    if (out.length >= 100) break;
+    if (out.length >= 150) break;
   }
   return out;
 }
@@ -1309,6 +1334,7 @@ chrome.runtime.onInstalled.addListener(() => {
       'autoFallback',
       'autoReadPage',
       'brainEnabled',
+      'autoVerify',
       'autoSaveConversations',
       'saveSubfolder'
     ],
@@ -1322,6 +1348,7 @@ chrome.runtime.onInstalled.addListener(() => {
         autoFallback: res.autoFallback !== undefined ? res.autoFallback : true,
         autoReadPage: res.autoReadPage !== undefined ? res.autoReadPage : true,
         brainEnabled: res.brainEnabled !== undefined ? res.brainEnabled : true,
+        autoVerify: res.autoVerify !== undefined ? res.autoVerify : true,
         autoSaveConversations: res.autoSaveConversations !== undefined ? res.autoSaveConversations : true,
         saveSubfolder: sanitizeSubfolderName(res.saveSubfolder)
       };
@@ -1967,11 +1994,104 @@ async function callStreamGenerate({ apiKey, modelName, requestBody, signal }) {
   });
 }
 
-async function attemptModelStream({ apiKey, modelName, requestBody, signal, port, maxAttempts }) {
+function compactAttachedContextText(text, maxChars = 1800) {
+  const s = String(text || '');
+  if (s.length <= maxChars || !s.includes('[Attached Context:')) {
+    return s;
+  }
+  const head = Math.floor(maxChars * 0.65);
+  const tail = maxChars - head;
+  return `${s.slice(0, head)}\n\n...[context auto-compacted for recovery]...\n\n${s.slice(-tail)}`;
+}
+
+/** Normalize multiturn payload so role alternation, empty parts, and context overflows never cause repeat 400 errors. */
+function sanitizeContentsForGemini(rawContents, { compactContext = false, inlineInstruction = '' } = {}) {
+  const turns = Array.isArray(rawContents) ? rawContents : [];
+  const normalized = [];
+
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i];
+    if (!turn || typeof turn !== 'object') continue;
+    const role = turn.role === 'model' ? 'model' : 'user';
+    const rawParts = Array.isArray(turn.parts) ? turn.parts : [];
+    const isLastTurn = i === turns.length - 1;
+    const parts = [];
+
+    for (const part of rawParts) {
+      if (!part || typeof part !== 'object') continue;
+      if (typeof part.text === 'string') {
+        const cleanedText = compactContext ? compactAttachedContextText(part.text) : part.text;
+        if (cleanedText.trim()) {
+          parts.push({ text: cleanedText });
+        }
+      } else if (part.inlineData && part.inlineData.data) {
+        if (!compactContext || isLastTurn) {
+          parts.push({
+            inlineData: {
+              mimeType: part.inlineData.mimeType || 'image/jpeg',
+              data: part.inlineData.data
+            }
+          });
+        }
+      }
+    }
+
+    if (parts.length === 0) continue;
+    const prev = normalized[normalized.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts.push(...parts);
+    } else {
+      normalized.push({ role, parts });
+    }
+  }
+
+  while (normalized.length > 0 && normalized[0].role !== 'user') {
+    normalized.shift();
+  }
+
+  if (inlineInstruction && normalized.length > 0) {
+    const firstTurn = normalized[0];
+    const firstTextIdx = firstTurn.parts.findIndex((p) => typeof p.text === 'string');
+    const prefix = `[System Guidance]\n${inlineInstruction}\n\n`;
+    if (firstTextIdx >= 0) {
+      firstTurn.parts[firstTextIdx] = { text: `${prefix}${firstTurn.parts[firstTextIdx].text}` };
+    } else {
+      firstTurn.parts.unshift({ text: prefix });
+    }
+  }
+
+  return normalized;
+}
+
+async function attemptModelStream({ apiKey, modelName, requestBody, signal, port, maxAttempts, statusMsgType = 'STATUS' }) {
   let lastError = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const response = await callStreamGenerate({ apiKey, modelName, requestBody, signal });
+    let response;
+    try {
+      response = await callStreamGenerate({ apiKey, modelName, requestBody, signal });
+    } catch (networkErr) {
+      if (networkErr?.name === 'AbortError' || signal?.aborted) {
+        throw networkErr;
+      }
+      const detail = networkErr?.message || 'Network request failed';
+      lastError = {
+        status: 503,
+        reason: 'NETWORK_ERROR',
+        detail,
+        retryMs: null,
+        message: formatGeminiError(503, detail, 'NETWORK_ERROR')
+      };
+      if (attempt < maxAttempts) {
+        safePost(port, {
+          type: statusMsgType,
+          text: `Network hiccup on ${modelName} — retrying (${attempt}/${maxAttempts - 1})...`
+        });
+        await sleepWithAbort(attempt === 1 ? 800 : 1800, signal);
+        continue;
+      }
+      return { ok: false, error: lastError };
+    }
 
     if (response.ok) {
       return { ok: true, response };
@@ -1991,7 +2111,7 @@ async function attemptModelStream({ apiKey, modelName, requestBody, signal, port
         ? retryMs
         : (attempt === 1 ? 800 : 1800);
       safePost(port, {
-        type: 'STATUS',
+        type: statusMsgType,
         text: `${response.status === 429 ? 'Rate limit' : 'High demand'} on ${modelName} (${response.status}) — retrying (${attempt}/${maxAttempts - 1})...`
       });
       await sleepWithAbort(delayMs, signal);
@@ -2005,14 +2125,14 @@ async function attemptModelStream({ apiKey, modelName, requestBody, signal, port
 }
 
 // Sequential fallback used on 429 rate-limits so we never burst RPM across 8 models at once
-async function trySequentialFallbackModels({ apiKey, keyId, models, requestBody, parentSignal, port }) {
+async function trySequentialFallbackModels({ apiKey, keyId, models, requestBody, parentSignal, port, statusMsgType = 'STATUS' }) {
   let lastErr = null;
   for (const modelName of models) {
     if (parentSignal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
     safePost(port, {
-      type: 'STATUS',
+      type: statusMsgType,
       text: `Switching to ${modelName}...`
     });
     const res = await attemptModelStream({
@@ -2021,7 +2141,8 @@ async function trySequentialFallbackModels({ apiKey, keyId, models, requestBody,
       requestBody,
       signal: parentSignal,
       port,
-      maxAttempts: 1
+      maxAttempts: 1,
+      statusMsgType
     });
     if (res.ok) {
       unhealthyModelUntil.delete(`${keyId}::${modelName}`);
@@ -2032,7 +2153,7 @@ async function trySequentialFallbackModels({ apiKey, keyId, models, requestBody,
       markModelUnhealthy(keyId, modelName, res.error.status, res.error.detail || res.error.message, res.error.retryMs);
       continue;
     }
-    // Auth errors (401/403 API key invalid) apply to the whole key — stop trying other models on this key
+    // Auth/payload errors that are not model-specific stop sequential key sweep
     return { ok: false, error: lastErr, fatalForKey: true };
   }
   return { ok: false, error: lastErr };
@@ -2057,12 +2178,30 @@ async function raceFallbackModels({ apiKey, keyId, models, requestBody, parentSi
       const childController = new AbortController();
       controllers.push(childController);
 
-      const response = await callStreamGenerate({
-        apiKey,
-        modelName,
-        requestBody,
-        signal: childController.signal
-      });
+      let response;
+      try {
+        response = await callStreamGenerate({
+          apiKey,
+          modelName,
+          requestBody,
+          signal: childController.signal
+        });
+      } catch (networkErr) {
+        if (networkErr?.name === 'AbortError' || childController.signal.aborted || parentSignal?.aborted) {
+          throw networkErr;
+        }
+        const detail = networkErr?.message || 'Network request failed';
+        const netErr = {
+          status: 503,
+          reason: 'NETWORK_ERROR',
+          detail,
+          retryMs: null,
+          message: formatGeminiError(503, detail, 'NETWORK_ERROR')
+        };
+        markModelUnhealthy(keyId, modelName, 503, detail, null);
+        lastErr = netErr;
+        throw netErr;
+      }
 
       if (response.ok) {
         return { modelName, response, controller: childController };
@@ -2104,14 +2243,12 @@ async function raceFallbackModels({ apiKey, keyId, models, requestBody, parentSi
   }
 }
 
-async function acquireStreamForKey({ apiKey, primaryModel, fallbackCandidates, requestBody, signal, port, useFallback, bypassCooldown }) {
+async function acquireStreamForKey({ apiKey, primaryModel, fallbackCandidates, requestBody, signal, port, useFallback, bypassCooldown, statusMsgType = 'STATUS' }) {
   const keyId = getKeyId(apiKey);
   if (bypassCooldown) {
     unhealthyModelUntil.delete(`${keyId}::${primaryModel}`);
   }
 
-  let activeResponse = null;
-  let usedModel = primaryModel;
   let finalError = null;
   let shouldTryFallback = false;
 
@@ -2124,7 +2261,8 @@ async function acquireStreamForKey({ apiKey, primaryModel, fallbackCandidates, r
       requestBody,
       signal,
       port,
-      maxAttempts: useFallback ? 1 : 2
+      maxAttempts: useFallback ? 1 : 2,
+      statusMsgType
     });
     if (result.ok) {
       unhealthyModelUntil.delete(`${keyId}::${primaryModel}`);
@@ -2149,7 +2287,8 @@ async function acquireStreamForKey({ apiKey, primaryModel, fallbackCandidates, r
         requestBody,
         signal,
         port,
-        maxAttempts: 1
+        maxAttempts: 1,
+        statusMsgType
       });
       if (prefResult.ok) {
         unhealthyModelUntil.delete(`${keyId}::${preferred}`);
@@ -2173,7 +2312,8 @@ async function acquireStreamForKey({ apiKey, primaryModel, fallbackCandidates, r
         models: pool,
         requestBody,
         parentSignal: signal,
-        port
+        port,
+        statusMsgType
       });
       if (seqResult.ok) {
         return { ok: true, modelName: seqResult.modelName, response: seqResult.response, keyId };
@@ -2185,7 +2325,7 @@ async function acquireStreamForKey({ apiKey, primaryModel, fallbackCandidates, r
       const tailSlice = pool.slice(3);
 
       safePost(port, {
-        type: 'STATUS',
+        type: statusMsgType,
         text: `Fast-switching from ${primaryModel}...`
       });
 
@@ -2208,7 +2348,8 @@ async function acquireStreamForKey({ apiKey, primaryModel, fallbackCandidates, r
           models: tailSlice,
           requestBody,
           parentSignal: signal,
-          port
+          port,
+          statusMsgType
         });
         if (tailResult.ok) {
           return { ok: true, modelName: tailResult.modelName, response: tailResult.response, keyId };
@@ -2221,7 +2362,341 @@ async function acquireStreamForKey({ apiKey, primaryModel, fallbackCandidates, r
   return { ok: false, error: finalError };
 }
 
-// Stream handler for Gemini API calls from content scripts
+/** Shared stream acquisition + payload auto-healing + bounded 429/503 recovery for GENERATE and VERIFY_DRAFT. */
+async function resolveGeminiStream({
+  keyPool,
+  primaryModel,
+  fallbackCandidates,
+  contents,
+  resolvedInstruction,
+  signal,
+  port,
+  useFallback,
+  bypassCooldown,
+  maxRecoveryCycles = 2,
+  statusMsgType = 'STATUS'
+}) {
+  const buildBody = ({ compactContext = false, inlineSystem = false } = {}) => {
+    const sanitized = sanitizeContentsForGemini(contents, {
+      compactContext,
+      inlineInstruction: inlineSystem ? resolvedInstruction : ''
+    });
+    const body = {
+      contents: sanitized,
+      generationConfig: {
+        maxOutputTokens: 32768
+      }
+    };
+    if (resolvedInstruction && !inlineSystem) {
+      body.systemInstruction = {
+        parts: [{ text: resolvedInstruction }]
+      };
+    }
+    return body;
+  };
+
+  let requestBody = buildBody();
+  let activeResponse = null;
+  let usedModel = primaryModel;
+  let usedKeyId = getKeyId(keyPool[0]);
+  let finalError = null;
+
+  const tryKeyPoolOnce = async (bodyToTry) => {
+    for (let kIdx = 0; kIdx < keyPool.length; kIdx++) {
+      const keyCandidate = keyPool[kIdx];
+      if (kIdx > 0) {
+        safePost(port, {
+          type: statusMsgType,
+          text: `Quota reached on primary key — trying backup key #${kIdx + 1}...`
+        });
+      }
+      const res = await acquireStreamForKey({
+        apiKey: keyCandidate,
+        primaryModel,
+        fallbackCandidates,
+        requestBody: bodyToTry,
+        signal,
+        port,
+        useFallback,
+        bypassCooldown: kIdx === 0 && Boolean(bypassCooldown),
+        statusMsgType
+      });
+      if (res.ok) {
+        return res;
+      }
+      finalError = res.error || finalError;
+    }
+    return null;
+  };
+
+  const firstWin = await tryKeyPoolOnce(requestBody);
+  if (firstWin) {
+    activeResponse = firstWin.response;
+    usedModel = firstWin.modelName;
+    usedKeyId = firstWin.keyId;
+  } else if (isPayloadOrCompatError(finalError?.status, finalError?.detail || finalError?.message, finalError?.reason)) {
+    const needInlineSys = /system_instruction|developer instruction|system instruction/i.test(
+      `${finalError?.detail || ''} ${finalError?.message || ''}`
+    );
+    safePost(port, {
+      type: statusMsgType,
+      text: 'Auto-compacting context & fixing payload format before retrying...'
+    });
+    requestBody = buildBody({ compactContext: true, inlineSystem: needInlineSys });
+    const healedWin = await tryKeyPoolOnce(requestBody);
+    if (healedWin) {
+      activeResponse = healedWin.response;
+      usedModel = healedWin.modelName;
+      usedKeyId = healedWin.keyId;
+    }
+  }
+
+  // Bounded automatic wait-and-retry recovery on transient 408/429/503/network spikes when no model succeeded
+  const recoveryModels = [primaryModel, ...fallbackCandidates];
+  for (let cycle = 1; !activeResponse && cycle <= maxRecoveryCycles; cycle++) {
+    if (!RETRYABLE_STATUSES.has(finalError?.status) || isDailyQuotaMessage(finalError?.detail || finalError?.message, finalError?.reason)) {
+      break;
+    }
+    const serverHintMs = Number.isFinite(finalError?.retryMs) ? finalError.retryMs : null;
+    if (serverHintMs !== null && serverHintMs > 20000) {
+      break;
+    }
+    const waitMs = serverHintMs !== null
+      ? Math.min(Math.max(serverHintMs, 50), 15000)
+      : (cycle === 1 ? 3500 : 7500);
+    const waitSecs = Math.max(1, Math.ceil(waitMs / 1000));
+
+    safePost(port, {
+      type: statusMsgType,
+      text: `Rate limit burst — retrying automatically in ${waitSecs}s (${cycle}/${maxRecoveryCycles})...`
+    });
+    await sleepWithAbort(waitMs, signal);
+
+    const uniqueRetry = useFallback
+      ? Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen', ...recoveryModels])).slice(0, 5)
+      : [primaryModel];
+    for (const keyCandidate of keyPool) {
+      const seqRetry = await trySequentialFallbackModels({
+        apiKey: keyCandidate,
+        keyId: getKeyId(keyCandidate),
+        models: uniqueRetry,
+        requestBody,
+        parentSignal: signal,
+        port,
+        statusMsgType
+      });
+      if (seqRetry.ok) {
+        activeResponse = seqRetry.response;
+        usedModel = seqRetry.modelName;
+        usedKeyId = getKeyId(keyCandidate);
+        break;
+      }
+      finalError = seqRetry.error || finalError;
+    }
+  }
+
+  return { activeResponse, usedModel, usedKeyId, finalError, requestBody };
+}
+
+/** Shared SSE line reader returning aggregated visible text and finish metadata. */
+async function readSseStream(response, onTextChunk) {
+  let fullText = '';
+  let finishReason = '';
+  let emittedChars = 0;
+
+  function processLine(line) {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.startsWith('data: ')) return;
+    const jsonStr = trimmed.slice(6).trim();
+    if (jsonStr === '[DONE]') return;
+
+    try {
+      const data = JSON.parse(jsonStr);
+      const candidate = data.candidates?.[0];
+      const parts = candidate?.content?.parts || [];
+      for (const part of parts) {
+        if (part.text && !part.thought) {
+          fullText += part.text;
+          emittedChars += part.text.length;
+          if (onTextChunk) onTextChunk(part.text);
+        }
+      }
+      if (candidate?.finishReason) {
+        finishReason = candidate.finishReason;
+      }
+    } catch (e) {
+      console.warn('Failed to parse SSE line:', jsonStr, e);
+    }
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+    for (const line of lines) {
+      processLine(line);
+    }
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    for (const trailingLine of buffer.split('\n')) {
+      processLine(trailingLine);
+    }
+  }
+
+  return { fullText, finishReason, emittedChars };
+}
+
+function buildVerifierRequest({ draftText, userPrompt, lastUserParts, mistakeGuards, failedAttempts, focusFeedback }) {
+  const systemInstruction = [
+    'You are an adversarial Senior Auditor & Verification Engine for Antigravity Copilot.',
+    'Your job is to rigorously re-verify Antigravity\'s DRAFT ANSWER BEFORE the user trusts it, fix ANY bug or mistake cleanly, and produce a permanent anti-repeat rule if an error is found.',
+    'Audit checklist:',
+    '1. MATH/SCIENCE: Independently recompute every equation, sign, fraction, matrix operation, integral/derivative, and final numerical answer.',
+    '2. CODE & COMMANDS: Trace syntax, variable names, imports, edge cases, off-by-one bugs, shell/xdotool quoting, and API correctness.',
+    '3. VISION & CONTEXT: Verify every figure, error message, or requirement against the user request and any attached image/screenshot.',
+    '4. NON-REPEAT COMPLIANCE: Ensure the draft did NOT repeat any entry in FAILED ATTEMPTS or violate any MISTAKE GUARD RULE.',
+    '5. Respond ONLY with a valid JSON object (no surrounding chatter) matching this exact schema:',
+    '{"verdict":"PASS"|"CORRECTED","issuesFound":["concise bug description"],"correctedResponse":"complete corrected Markdown answer when verdict is CORRECTED, else empty string","mistakeRule":"concise reusable Mistake Guard rule (max 220 chars) so this error is never repeated, or empty string when PASS"}'
+  ].join('\n');
+
+  const blocks = [];
+  if (Array.isArray(mistakeGuards) && mistakeGuards.length > 0) {
+    blocks.push(
+      `[ACTIVE MISTAKE GUARD RULES]\n${mistakeGuards.slice(0, 25).map((g, i) => `${i + 1}. ${g}`).join('\n')}`
+    );
+  }
+  if (Array.isArray(failedAttempts) && failedAttempts.length > 0) {
+    blocks.push(
+      `[FAILED ATTEMPTS PREVIOUSLY REJECTED — MUST NOT REPEAT]\n${failedAttempts
+        .slice(-5)
+        .map((f, i) => `${i + 1}. Error/Feedback: ${f.errorReport}\n   Failed draft snippet: ${f.badSnippet}`)
+        .join('\n')}`
+    );
+  }
+  if (focusFeedback) {
+    blocks.push(`[USER REPORTED ISSUE / FOCUS]\n${String(focusFeedback).slice(0, 1200)}`);
+  }
+  blocks.push(`[USER REQUEST]\n${String(userPrompt || '').slice(0, 6000)}`);
+  blocks.push(`[DRAFT ANSWER TO AUDIT]\n${String(draftText || '').slice(0, 14000)}`);
+  blocks.push('Audit carefully and return strictly valid JSON:');
+
+  const parts = [];
+  if (Array.isArray(lastUserParts)) {
+    let imageCount = 0;
+    for (const p of lastUserParts) {
+      if (p?.inlineData?.data && imageCount < 2) {
+        imageCount += 1;
+        parts.push({
+          inlineData: {
+            mimeType: p.inlineData.mimeType || 'image/jpeg',
+            data: p.inlineData.data
+          }
+        });
+      }
+    }
+  }
+  parts.push({ text: blocks.join('\n\n') });
+
+  return {
+    systemInstruction,
+    contents: [{ role: 'user', parts }]
+  };
+}
+
+function extractBalancedJsonObjects(text) {
+  const candidates = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escapeNext = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escapeNext) {
+      escapeNext = false;
+      continue;
+    }
+    if (ch === '\\' && inString) {
+      escapeNext = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        candidates.push(text.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return candidates;
+}
+
+function parseVerifierJson(rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return null;
+
+  const strippedOuter = txt.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const candidates = Array.from(
+    new Set([strippedOuter, txt, ...extractBalancedJsonObjects(strippedOuter), ...extractBalancedJsonObjects(txt)])
+  ).filter(Boolean);
+
+  let parsed = null;
+  for (const candidate of candidates) {
+    try {
+      const obj = JSON.parse(candidate);
+      if (obj && typeof obj === 'object' && obj.verdict !== undefined) {
+        parsed = obj;
+        break;
+      }
+    } catch {
+      // Try next JSON candidate
+    }
+  }
+  if (!parsed) return null;
+
+  const rawVerdict = String(parsed.verdict || '').toUpperCase().trim();
+  const verdict = rawVerdict === 'CORRECTED' || rawVerdict === 'FIXED' || rawVerdict === 'FIX'
+    ? 'CORRECTED'
+    : rawVerdict === 'PASS' || rawVerdict === 'OK' || rawVerdict === 'VERIFIED'
+      ? 'PASS'
+      : null;
+  if (!verdict) return null;
+
+  const issuesFound = Array.isArray(parsed.issuesFound)
+    ? parsed.issuesFound.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 6)
+    : [];
+  const correctedResponse = typeof parsed.correctedResponse === 'string'
+    ? parsed.correctedResponse.trim()
+    : '';
+  const mistakeRule = typeof parsed.mistakeRule === 'string'
+    ? parsed.mistakeRule.replace(/\s+/g, ' ').trim().slice(0, 320)
+    : '';
+
+  return {
+    verdict: verdict === 'CORRECTED' && correctedResponse ? 'CORRECTED' : 'PASS',
+    issuesFound,
+    correctedResponse,
+    mistakeRule
+  };
+}
+
+// Stream + Self-Verification handler for Gemini API calls from content scripts
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'gemini-stream') return;
 
@@ -2234,132 +2709,155 @@ chrome.runtime.onConnect.addListener((port) => {
   });
 
   port.onMessage.addListener(async (msg) => {
-    if (msg.type !== 'GENERATE') return;
-
-    const { model, contents, systemInstruction, autoFallback, bypassCooldown } = msg;
+    if (msg?.type !== 'GENERATE' && msg?.type !== 'VERIFY_DRAFT') return;
 
     const unsealed = await unsealVaultKeys();
     if (!unsealed.ok) {
-      safePost(port, {
-        type: 'ERROR',
-        status: unsealed.status || 403,
-        authRequired: Boolean(unsealed.authRequired),
-        needsBind: Boolean(unsealed.needsBind),
-        needsKey: Boolean(unsealed.needsKey),
-        accountMismatch: Boolean(unsealed.accountMismatch),
-        error: redactSecrets(unsealed.error)
-      });
+      if (msg.type === 'VERIFY_DRAFT') {
+        safePost(port, {
+          type: 'VERIFY_RESULT',
+          ok: false,
+          verdict: 'SKIPPED',
+          authRequired: Boolean(unsealed.authRequired),
+          error: redactSecrets(unsealed.error)
+        });
+      } else {
+        safePost(port, {
+          type: 'ERROR',
+          status: unsealed.status || 403,
+          authRequired: Boolean(unsealed.authRequired),
+          needsBind: Boolean(unsealed.needsBind),
+          needsKey: Boolean(unsealed.needsKey),
+          accountMismatch: Boolean(unsealed.accountMismatch),
+          error: redactSecrets(unsealed.error)
+        });
+      }
       return;
     }
 
     const cleanKey = unsealed.primary;
     const keyFormatError = validateApiKeyFormat(cleanKey);
-
     if (keyFormatError) {
-      safePost(port, {
-        type: 'ERROR',
-        status: 400,
-        needsKey: true,
-        error: keyFormatError
-      });
+      if (msg.type === 'VERIFY_DRAFT') {
+        safePost(port, { type: 'VERIFY_RESULT', ok: false, verdict: 'SKIPPED', error: keyFormatError });
+      } else {
+        safePost(port, { type: 'ERROR', status: 400, needsKey: true, error: keyFormatError });
+      }
       return;
     }
+
+    const keyPool = [cleanKey, ...unsealed.backups.filter((k) => k && k !== cleanKey)];
+
+    if (msg.type === 'VERIFY_DRAFT') {
+      try {
+        const draftModel = sanitizeModel(msg.draftModel);
+        const useFallback = msg.autoFallback !== false;
+        const peerModel = useFallback
+          ? (draftModel === 'gemini-4-hydrogen' ? 'gemini-3.8-flash' : 'gemini-4-hydrogen')
+          : draftModel;
+        const verifierPrimary = peerModel;
+        const verifierFallbacks = useFallback
+          ? Array.from(new Set([draftModel, ...getFallbackChain(verifierPrimary)])).filter((m) => m !== verifierPrimary)
+          : [];
+
+        const verifierReq = buildVerifierRequest({
+          draftText: msg.draftText,
+          userPrompt: msg.userPrompt,
+          lastUserParts: msg.lastUserParts,
+          mistakeGuards: msg.mistakeGuards,
+          failedAttempts: msg.failedAttempts,
+          focusFeedback: msg.focusFeedback
+        });
+
+        safePost(port, {
+          type: 'VERIFY_STATUS',
+          text: `Re-verifying answer (${verifierPrimary})...`
+        });
+
+        const { activeResponse, usedModel, finalError } = await resolveGeminiStream({
+          keyPool,
+          primaryModel: verifierPrimary,
+          fallbackCandidates: verifierFallbacks,
+          contents: verifierReq.contents,
+          resolvedInstruction: verifierReq.systemInstruction,
+          signal: abortController.signal,
+          port,
+          useFallback,
+          bypassCooldown: Boolean(msg.manual),
+          maxRecoveryCycles: msg.manual ? 1 : 0,
+          statusMsgType: 'VERIFY_STATUS'
+        });
+
+        if (!activeResponse) {
+          safePost(port, {
+            type: 'VERIFY_RESULT',
+            ok: false,
+            verdict: 'SKIPPED',
+            error: redactSecrets(finalError?.message || 'Re-verification temporarily unavailable.')
+          });
+          return;
+        }
+
+        const { fullText } = await readSseStream(activeResponse, null);
+        const parsed = parseVerifierJson(fullText);
+        if (!parsed) {
+          safePost(port, {
+            type: 'VERIFY_RESULT',
+            ok: false,
+            verdict: 'SKIPPED',
+            error: 'Verifier returned non-structured feedback; keeping original answer.'
+          });
+          return;
+        }
+
+        const isSameAsDraft =
+          parsed.verdict === 'CORRECTED' &&
+          parsed.correctedResponse.trim() === String(msg.draftText || '').trim();
+
+        safePost(port, {
+          type: 'VERIFY_RESULT',
+          ok: true,
+          verdict: isSameAsDraft ? 'PASS' : parsed.verdict,
+          issuesFound: isSameAsDraft ? [] : parsed.issuesFound,
+          correctedResponse: isSameAsDraft ? '' : parsed.correctedResponse,
+          mistakeRule: parsed.mistakeRule,
+          verifierModel: usedModel
+        });
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          safePost(port, {
+            type: 'VERIFY_RESULT',
+            ok: false,
+            verdict: 'SKIPPED',
+            error: redactSecrets(err?.message || 'Verification interrupted.')
+          });
+        }
+      }
+      return;
+    }
+
+    // Standard Streaming Generation (msg.type === 'GENERATE')
+    const { model, contents, systemInstruction, autoFallback, bypassCooldown } = msg;
 
     try {
       const primaryModel = sanitizeModel(model);
       const useFallback = autoFallback !== false;
       const fallbackCandidates = getFallbackChain(primaryModel);
-      const keyPool = [cleanKey, ...unsealed.backups.filter((k) => k && k !== cleanKey)];
-
-      const requestBody = {
-        contents: contents || [],
-        generationConfig: {
-          maxOutputTokens: 32768
-        }
-      };
-
       const resolvedInstruction = sanitizeInstruction(systemInstruction);
-      if (resolvedInstruction) {
-        requestBody.systemInstruction = {
-          parts: [{ text: resolvedInstruction }]
-        };
-      }
 
-      let activeResponse = null;
-      let usedModel = primaryModel;
-      let usedKeyId = getKeyId(cleanKey);
-      let finalError = null;
-
-      for (let kIdx = 0; kIdx < keyPool.length; kIdx++) {
-        const keyCandidate = keyPool[kIdx];
-        if (kIdx > 0) {
-          safePost(port, {
-            type: 'STATUS',
-            text: `Quota reached on primary key — trying backup key #${kIdx + 1}...`
-          });
-        }
-        const res = await acquireStreamForKey({
-          apiKey: keyCandidate,
-          primaryModel,
-          fallbackCandidates,
-          requestBody,
-          signal: abortController.signal,
-          port,
-          useFallback,
-          bypassCooldown: kIdx === 0 && Boolean(bypassCooldown)
-        });
-        if (res.ok) {
-          activeResponse = res.response;
-          usedModel = res.modelName;
-          usedKeyId = res.keyId;
-          break;
-        }
-        finalError = res.error || finalError;
-      }
-
-      // Bounded automatic wait-and-retry recovery on transient 429/503 spikes when no model succeeded
-      const recoveryModels = [primaryModel, ...fallbackCandidates];
-      for (let cycle = 1; !activeResponse && cycle <= 2; cycle++) {
-        if (!RETRYABLE_STATUSES.has(finalError?.status) || isDailyQuotaMessage(finalError?.detail || finalError?.message, finalError?.reason)) {
-          break;
-        }
-        const serverHintMs = Number.isFinite(finalError?.retryMs) ? finalError.retryMs : null;
-        if (serverHintMs !== null && serverHintMs > 20000) {
-          break;
-        }
-        const waitMs = serverHintMs !== null
-          ? Math.min(Math.max(serverHintMs, 50), 15000)
-          : (cycle === 1 ? 3500 : 7500);
-        const waitSecs = Math.max(1, Math.ceil(waitMs / 1000));
-
-        safePost(port, {
-          type: 'STATUS',
-          text: `Rate limit burst — retrying automatically in ${waitSecs}s (${cycle}/2)...`
-        });
-        await sleepWithAbort(waitMs, abortController.signal);
-
-        // Retry with highest-availability fast models (or primary only if auto-fallback disabled)
-        const uniqueRetry = useFallback
-          ? Array.from(new Set(['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen', ...recoveryModels])).slice(0, 5)
-          : [primaryModel];
-        for (const keyCandidate of keyPool) {
-          const seqRetry = await trySequentialFallbackModels({
-            apiKey: keyCandidate,
-            keyId: getKeyId(keyCandidate),
-            models: uniqueRetry,
-            requestBody,
-            parentSignal: abortController.signal,
-            port
-          });
-          if (seqRetry.ok) {
-            activeResponse = seqRetry.response;
-            usedModel = seqRetry.modelName;
-            usedKeyId = getKeyId(keyCandidate);
-            break;
-          }
-          finalError = seqRetry.error || finalError;
-        }
-      }
+      let { activeResponse, usedModel, usedKeyId, finalError } = await resolveGeminiStream({
+        keyPool,
+        primaryModel,
+        fallbackCandidates,
+        contents,
+        resolvedInstruction,
+        signal: abortController.signal,
+        port,
+        useFallback,
+        bypassCooldown,
+        maxRecoveryCycles: 2,
+        statusMsgType: 'STATUS'
+      });
 
       if (!activeResponse) {
         safePost(port, {
@@ -2380,55 +2878,53 @@ chrome.runtime.onConnect.addListener((port) => {
         });
       }
 
-      function processSseLine(line) {
-        const trimmed = line.trim();
-        if (!trimmed || !trimmed.startsWith('data: ')) return;
+      let sseResult = await readSseStream(activeResponse, (chunkText) => {
+        safePost(port, { type: 'CHUNK', text: chunkText });
+      });
 
-        const jsonStr = trimmed.slice(6).trim();
-        if (jsonStr === '[DONE]') return;
-
-        try {
-          const data = JSON.parse(jsonStr);
-          const candidate = data.candidates?.[0];
-          const parts = candidate?.content?.parts || [];
-          for (const part of parts) {
-            if (part.text && !part.thought) {
-              safePost(port, { type: 'CHUNK', text: part.text });
-            }
+      // Self-heal empty 0-token streams automatically with one healthy fallback retry
+      if (
+        sseResult.emittedChars === 0 &&
+        !isDisconnected &&
+        !abortController.signal.aborted &&
+        useFallback
+      ) {
+        markModelUnhealthy(usedKeyId, usedModel, 503, 'Empty response stream');
+        const altCandidates = fallbackCandidates.filter((m) => m !== usedModel);
+        if (altCandidates.length > 0) {
+          safePost(port, {
+            type: 'STATUS',
+            text: `Empty output on ${usedModel} — auto-retrying on ${altCandidates[0]}...`
+          });
+          const recovery = await resolveGeminiStream({
+            keyPool,
+            primaryModel: altCandidates[0],
+            fallbackCandidates: altCandidates.slice(1),
+            contents,
+            resolvedInstruction,
+            signal: abortController.signal,
+            port,
+            useFallback: true,
+            bypassCooldown: false,
+            maxRecoveryCycles: 0,
+            statusMsgType: 'STATUS'
+          });
+          if (recovery.activeResponse) {
+            preferredFallbackByPrimary.set(`${recovery.usedKeyId}::${primaryModel}`, recovery.usedModel);
+            safePost(port, {
+              type: 'FALLBACK_USED',
+              fromModel: usedModel,
+              toModel: recovery.usedModel
+            });
+            sseResult = await readSseStream(recovery.activeResponse, (chunkText) => {
+              safePost(port, { type: 'CHUNK', text: chunkText });
+            });
           }
-
-          if (candidate?.finishReason && candidate.finishReason !== 'STOP') {
-            if (candidate.finishReason === 'SAFETY') {
-              safePost(port, { type: 'CHUNK', text: '\n\n*[Response ended due to safety filters]*' });
-            }
-          }
-        } catch (e) {
-          console.warn('Failed to parse SSE line:', jsonStr, e);
         }
       }
 
-      const reader = activeResponse.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || ''; // Keep incomplete trailing line
-
-        for (const line of lines) {
-          processSseLine(line);
-        }
-      }
-
-      buffer += decoder.decode();
-      if (buffer.trim()) {
-        for (const trailingLine of buffer.split('\n')) {
-          processSseLine(trailingLine);
-        }
+      if (sseResult.finishReason && sseResult.finishReason === 'SAFETY') {
+        safePost(port, { type: 'CHUNK', text: '\n\n*[Response ended due to safety filters]*' });
       }
 
       if (!isDisconnected) {

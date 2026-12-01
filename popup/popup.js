@@ -72,6 +72,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const checkAutoRead = document.getElementById('popup-auto-read');
   const checkBrainEnabled = document.getElementById('popup-brain-enabled');
   const brainCountLabel = document.getElementById('popup-brain-count');
+  const checkAutoVerify = document.getElementById('popup-auto-verify');
   const checkAutoSave = document.getElementById('popup-auto-save');
   const folderPathLabel = document.getElementById('popup-folder-path');
   const btnOpenFolderSetup = document.getElementById('btn-open-folder-setup-popup');
@@ -297,7 +298,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Load non-secret preferences & Gmail/Vault status (never loads keys or PINs)
   chrome.storage.sync.get(
-    ['model', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled', 'autoSaveConversations'],
+    ['model', 'showFab', 'showSelectionTooltip', 'autoFallback', 'autoReadPage', 'brainEnabled', 'autoVerify', 'autoSaveConversations'],
     (res) => {
       if (!chrome.runtime.lastError && res) {
         applyModelToUI(sanitizeModel(res.model));
@@ -306,6 +307,9 @@ document.addEventListener('DOMContentLoaded', () => {
         checkAutoFallback.checked = res.autoFallback !== undefined ? res.autoFallback : true;
         checkAutoRead.checked = res.autoReadPage !== undefined ? res.autoReadPage : true;
         checkBrainEnabled.checked = res.brainEnabled !== undefined ? res.brainEnabled : true;
+        if (checkAutoVerify) {
+          checkAutoVerify.checked = res.autoVerify !== undefined ? res.autoVerify : true;
+        }
         if (checkAutoSave) {
           checkAutoSave.checked = res.autoSaveConversations !== undefined ? res.autoSaveConversations : true;
         }
@@ -458,6 +462,7 @@ document.addEventListener('DOMContentLoaded', () => {
       autoFallback: checkAutoFallback.checked,
       autoReadPage: checkAutoRead.checked,
       brainEnabled: checkBrainEnabled.checked,
+      autoVerify: checkAutoVerify ? checkAutoVerify.checked : true,
       autoSaveConversations: checkAutoSave ? checkAutoSave.checked : true
     };
 

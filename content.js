@@ -58,10 +58,15 @@
     '(1) Structure cleanly with Given, To Find / To Prove, Formula, Step-by-Step Solution (using symbols like ∵, ∴, ⇒), and a final Answer or Hence Proved. ' +
     '(2) Never use computer programming notation (no * for multiplication, no sqrt(), raw ^, !=, or <=). Write genuine mathematical notation using clean math expressions ($...$ / $$...$$) and standard textbook symbols so equations, fractions, and matrices render visually.';
 
-  const DEFAULT_SYSTEM_INSTRUCTION =
+  const PREV2_DEFAULT_SYSTEM_INSTRUCTION =
     PREV_DEFAULT_SYSTEM_INSTRUCTION +
     ' ' +
     '(3) When providing code, terminal commands, or answers for websites that block copy/paste, keep code in clean fenced blocks and include concise Linux Konsole/Terminal AutoType commands using `xdotool type --clearmodifiers --delay 12 --file -` when helpful so the user can type directly into paste-restricted sites.';
+
+  const DEFAULT_SYSTEM_INSTRUCTION =
+    PREV2_DEFAULT_SYSTEM_INSTRUCTION +
+    ' ' +
+    '(4) Before finalizing any answer, silently re-verify every equation step, sign, unit, code syntax, import, variable name, edge case, and Konsole command against the prompt, screenshots, `[MISTAKE GUARD RULES]`, and `[FAILED ATTEMPTS IN THIS CONVERSATION]`. If the user reports an error or wrong answer, NEVER repeat the previous failing approach — diagnose the root cause cleanly and emit `[[GUARD: mistake to avoid -> verified working fix]]` so that error is never repeated again.';
 
   function sanitizeModel(m) {
     if (!m || OUTDATED_MODELS.includes(m)) {
@@ -77,7 +82,8 @@
     if (
       !instr ||
       instr.trim() === LEGACY_SYSTEM_INSTRUCTION ||
-      instr.trim() === PREV_DEFAULT_SYSTEM_INSTRUCTION
+      instr.trim() === PREV_DEFAULT_SYSTEM_INSTRUCTION ||
+      instr.trim() === PREV2_DEFAULT_SYSTEM_INSTRUCTION
     ) {
       return DEFAULT_SYSTEM_INSTRUCTION;
     }
@@ -149,6 +155,31 @@
   }
 
   let lastInjectedPageKey = null;
+  let sessionFailedAttempts = [];
+  let activeVerificationEpoch = 0;
+  let activeVerifyPort = null;
+
+  function abortActiveVerification() {
+    activeVerificationEpoch += 1;
+    if (activeVerifyPort) {
+      try { activeVerifyPort.disconnect(); } catch {}
+      activeVerifyPort = null;
+    }
+  }
+
+  function isUserReportingError(text) {
+    const s = String(text || '').trim();
+    if (!s || s.startsWith('/')) return false;
+    return /\b(traceback|syntaxerror|typeerror|referenceerror|nameerror|valueerror|attributeerror|indexerror|keyerror|importerror|modulenotfounderror|uncaught|exception|stack trace|segfault|command not found|permission denied|still failing|didn'?t work|does not work|not working|same error|wrong answer|incorrect|made a mistake|fix this error)\b/i.test(s);
+  }
+
+  function extractUserPromptText(userTurn) {
+    return (userTurn?.parts || [])
+      .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+  }
 
   let config = {
     model: 'gemini-4-hydrogen',
@@ -158,9 +189,17 @@
     autoFallback: true,
     autoReadPage: true,
     brainEnabled: true,
+    autoVerify: true,
     autoSaveConversations: true,
     saveSubfolder: 'Antigravity-Copilot'
   };
+
+  function shouldAutoVerify(userTurn, displayText) {
+    const txt = String(displayText || '').trim();
+    if (txt.length < 40 || txt === 'Brain memory updated.') return false;
+    if (config.autoVerify === false) return false;
+    return Boolean(userTurn);
+  }
 
   let authState = {
     authenticated: false,
@@ -1624,6 +1663,79 @@
       background: rgba(139, 92, 246, 0.35);
       color: #ffffff;
     }
+    .brain-guard-badge {
+      display: inline-block;
+      margin-right: 6px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(245, 158, 11, 0.16);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      color: #fcd34d;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+      text-transform: uppercase;
+    }
+    .msg-verify-btn {
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: #6ee7b7;
+      font-size: 10px;
+      cursor: pointer;
+      padding: 2px 7px;
+      border-radius: 4px;
+      transition: all 0.15s;
+    }
+    .msg-verify-btn:hover:not(:disabled) {
+      background: rgba(16, 185, 129, 0.25);
+      color: #ecfdf5;
+    }
+    .msg-verify-btn:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+    .verify-status-bar {
+      margin-top: 8px;
+      padding: 5px 9px;
+      border-radius: 6px;
+      font-size: 10.5px;
+      line-height: 1.4;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .verify-status-bar.pending {
+      background: rgba(99, 102, 241, 0.14);
+      border: 1px solid rgba(99, 102, 241, 0.35);
+      color: #c7d2fe;
+    }
+    .verify-status-bar.passed {
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: #6ee7b7;
+    }
+    .verify-status-bar.warning {
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fcd34d;
+    }
+    .verify-corrected-banner {
+      margin-bottom: 10px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: rgba(16, 185, 129, 0.13);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: #a7f3d0;
+      font-size: 11px;
+      line-height: 1.45;
+    }
+    .verify-corrected-banner ul {
+      margin: 4px 0 0 16px;
+      padding: 0;
+    }
+    .verify-corrected-banner li {
+      margin: 2px 0;
+    }
   `;
   shadow.appendChild(styleSheet);
 
@@ -1807,6 +1919,11 @@
       </div>
       <div class="form-group">
         <label class="form-checkbox-label">
+          <input type="checkbox" id="check-auto-verify"> Auto-reverify &amp; self-correct mistakes before finalizing
+        </label>
+      </div>
+      <div class="form-group">
+        <label class="form-checkbox-label">
           <input type="checkbox" id="check-auto-save"> Auto-save Chats &amp; AutoType to System Folder
         </label>
       </div>
@@ -1921,6 +2038,7 @@
   const checkAutoFallback = shadow.getElementById('check-auto-fallback');
   const checkAutoRead = shadow.getElementById('check-auto-read');
   const checkBrainEnabled = shadow.getElementById('check-brain-enabled');
+  const checkAutoVerify = shadow.getElementById('check-auto-verify');
   const checkAutoSave = shadow.getElementById('check-auto-save');
   const inputSaveSubfolder = shadow.getElementById('input-save-subfolder');
   const drawerFolderStatus = shadow.getElementById('drawer-folder-status');
@@ -2062,21 +2180,25 @@
     } catch {}
   }
 
-  function addBrainMemory(rawText) {
+  function addBrainMemory(rawText, { kind = 'memory' } = {}) {
     if (!authState.authenticated) return null;
     const clean = (rawText || '').trim().replace(/\s+/g, ' ');
     if (!clean) return null;
-    // Deduplicate exact/case-insensitive match by refreshing timestamp
-    const existing = brainMemories.find((m) => m.text.toLowerCase() === clean.toLowerCase());
+    const resolvedKind = kind === 'guard' ? 'guard' : 'memory';
+    // Deduplicate exact/case-insensitive match by kind
+    const existing = brainMemories.find(
+      (m) => (m.kind === 'guard' ? 'guard' : 'memory') === resolvedKind && m.text.toLowerCase() === clean.toLowerCase()
+    );
     if (existing) {
       return existing;
     }
     const item = {
       id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       text: clean.slice(0, 1000),
+      kind: resolvedKind,
       createdAt: Date.now()
     };
-    const next = [item, ...brainMemories].slice(0, 120);
+    const next = [item, ...brainMemories].slice(0, 150);
     persistBrainMemories(next);
     return item;
   }
@@ -2111,8 +2233,8 @@
     if (items.length === 0) {
       brainListEl.innerHTML = `<div class="brain-empty">${
         query
-          ? 'No memories match your search.'
-          : 'Your Brain is empty.<br>Add notes above, paste syllabus/preferences, or tell Antigravity <em>"Remember that..."</em> in chat!'
+          ? 'No memories or Mistake Guards match your search.'
+          : 'Your Brain is empty.<br>Add notes above, teach Mistake Guards with <code>/guard ...</code>, or let Antigravity save verified fixes automatically!'
       }</div>`;
       return;
     }
@@ -2120,11 +2242,13 @@
     brainListEl.innerHTML = items
       .map((m) => {
         const dateStr = new Date(m.createdAt || Date.now()).toLocaleDateString();
+        const isGuard = m.kind === 'guard';
+        const badgeHtml = isGuard ? `<span class="brain-guard-badge">🛡️ Mistake Guard</span>` : '';
         return `
           <div class="brain-card" data-mem-id="${escapeHtml(m.id)}">
             <div class="brain-card-text">
-              <div>${escapeHtml(m.text)}</div>
-              <div class="brain-card-meta">Saved ${escapeHtml(dateStr)}</div>
+              <div>${badgeHtml}${escapeHtml(m.text)}</div>
+              <div class="brain-card-meta">${isGuard ? 'Anti-Repeat Rule' : 'Saved'} ${escapeHtml(dateStr)}</div>
             </div>
             <button type="button" class="brain-delete-btn" data-delete-id="${escapeHtml(m.id)}" title="Delete memory">✕</button>
           </div>
@@ -2152,8 +2276,10 @@
   }
 
   function clearDrawerSensitiveMemory() {
+    abortActiveVerification();
     brainMemories = [];
     conversationHistory = [];
+    sessionFailedAttempts = [];
     attachedContext = null;
     pendingImages = [];
     lastInjectedPageKey = null;
@@ -2346,6 +2472,7 @@
           'autoFallback',
           'autoReadPage',
           'brainEnabled',
+          'autoVerify',
           'autoSaveConversations',
           'saveSubfolder'
         ],
@@ -2360,6 +2487,7 @@
             autoFallback: res.autoFallback !== undefined ? res.autoFallback : true,
             autoReadPage: res.autoReadPage !== undefined ? res.autoReadPage : true,
             brainEnabled: res.brainEnabled !== undefined ? res.brainEnabled : true,
+            autoVerify: res.autoVerify !== undefined ? res.autoVerify : true,
             autoSaveConversations: res.autoSaveConversations !== undefined ? res.autoSaveConversations : true,
             saveSubfolder: sanitizeSubfolderName(res.saveSubfolder)
           };
@@ -2587,6 +2715,7 @@
     checkAutoFallback.checked = config.autoFallback !== false;
     checkAutoRead.checked = config.autoReadPage !== false;
     checkBrainEnabled.checked = config.brainEnabled !== false;
+    if (checkAutoVerify) checkAutoVerify.checked = config.autoVerify !== false;
     if (checkAutoSave) checkAutoSave.checked = config.autoSaveConversations !== false;
     if (inputSaveSubfolder) inputSaveSubfolder.value = sanitizeSubfolderName(config.saveSubfolder);
 
@@ -2816,6 +2945,7 @@
       autoFallback: checkAutoFallback.checked,
       autoReadPage: checkAutoRead.checked,
       brainEnabled: checkBrainEnabled.checked,
+      autoVerify: checkAutoVerify ? checkAutoVerify.checked : true,
       autoSaveConversations: checkAutoSave ? checkAutoSave.checked : true,
       saveSubfolder: safeSubfolder
     };
@@ -3372,7 +3502,9 @@
   // Clear Chat
   btnClearChat.addEventListener('click', () => {
     if (!requireDrawerAuth()) return;
+    abortActiveVerification();
     conversationHistory = [];
+    sessionFailedAttempts = [];
     lastInjectedPageKey = null;
     resetConversationId();
     chatMessages.innerHTML = '';
@@ -3992,37 +4124,67 @@
 
   function buildEffectiveSystemInstruction() {
     const base = (config.systemInstruction || DEFAULT_SYSTEM_INSTRUCTION).trim();
+    const sections = [base];
+
+    if (sessionFailedAttempts.length > 0) {
+      const attemptLines = sessionFailedAttempts
+        .slice(-5)
+        .map(
+          (f, i) =>
+            `${i + 1}. User reported error/failure: "${f.errorReport}"\n   Previously failed suggestion (DO NOT REPEAT): ${f.badSnippet}`
+        )
+        .join('\n');
+      sections.push(
+        `[FAILED ATTEMPTS IN THIS CONVERSATION — STRICTLY DO NOT REPEAT]\nYou must NOT repeat the failed code, commands, or math steps below. Identify the root cause first and verify every line of your replacement:\n${attemptLines}`
+      );
+    }
+
     if (config.brainEnabled === false) {
-      return base;
+      return sections.join('\n\n');
+    }
+
+    const guardItems = brainMemories.filter((m) => m.kind === 'guard');
+    const memoryItems = brainMemories.filter((m) => m.kind !== 'guard');
+
+    if (guardItems.length > 0) {
+      const guardLines = guardItems
+        .slice(0, 40)
+        .map((m, idx) => `${idx + 1}. ${m.text}`)
+        .join('\n');
+      sections.push(
+        `[MISTAKE GUARD RULES — PERMANENTLY ENFORCED]\nVerify every response against these learned rules so past errors are NEVER repeated:\n${guardLines}`
+      );
+    }
+
+    if (memoryItems.length > 0) {
+      const lines = memoryItems
+        .slice(0, 60)
+        .map((m, idx) => `${idx + 1}. ${m.text}`)
+        .join('\n');
+      sections.push(
+        `[USER BRAIN MEMORY]\nUse these persistent user facts and preferences silently whenever relevant:\n${lines}`
+      );
     }
 
     const memoryGuidance = [
-      '[BRAIN MEMORY CAPABILITY]',
-      'You have a persistent cross-tab Brain Memory for this user.',
-      '- Only save a memory when the user explicitly asks you to remember/save a fact, preference, or instruction, OR shares a clear durable personal preference/profile fact worth remembering across sessions.',
-      '- To save a concise, self-contained fact, emit on its own line: [[REMEMBER: concise fact here]]',
-      '- Only when the user asks you to forget/remove a previously saved memory, emit on its own line: [[FORGET: short keyword or phrase]]',
+      '[BRAIN MEMORY & MISTAKE GUARD CAPABILITY]',
+      'You have a persistent cross-tab Brain Memory and Mistake Guard Vault for this user.',
+      '- Only save a general memory when the user asks you to remember/save a fact or shares a durable preference: [[REMEMBER: concise fact here]]',
+      '- Whenever you discover and fix a bug, API quirk, calculation error, or site-specific failure caused by a prior mistake so it never repeats again, emit on its own line: [[GUARD: mistake to avoid -> verified working fix]]',
+      '- Only when the user asks you to forget/remove a previously saved memory or guard, emit on its own line: [[FORGET: short keyword or phrase]]',
       '- Do not mention or explain these bracketed tags in your prose.'
     ].join('\n');
 
-    if (brainMemories.length === 0) {
-      return `${base}\n\n${memoryGuidance}`;
-    }
-
-    const lines = brainMemories
-      .slice(0, 60)
-      .map((m, idx) => `${idx + 1}. ${m.text}`)
-      .join('\n');
-
-    return `${base}\n\n[USER BRAIN MEMORY]\nUse these persistent user facts and preferences silently whenever relevant:\n${lines}\n\n${memoryGuidance}`;
+    sections.push(memoryGuidance);
+    return sections.join('\n\n');
   }
 
   function stripBrainDirectives(text, { hidePartial = false } = {}) {
     if (!text) return '';
-    let out = text.replace(/\[\[\s*(?:REMEMBER|FORGET)\s*:[\s\S]*?\]\]/gi, '');
+    let out = text.replace(/\[\[\s*(?:REMEMBER|FORGET|GUARD)\s*:[\s\S]*?\]\]/gi, '');
     if (hidePartial) {
       out = out.replace(
-        /\[\[(?:\s*$|\s*(?:REMEMBER|FORGET)\b(?![\s\S]*\]\])[\s\S]*$|\s*(?:R(?:E(?:M(?:E(?:M(?:B(?:E(?:R)?)?)?)?)?)?)?|F(?:O(?:R(?:G(?:E(?:T)?)?)?)?)?)\s*$)/i,
+        /\[\[(?:\s*$|\s*(?:REMEMBER|FORGET|GUARD)\b(?![\s\S]*\]\])[\s\S]*$|\s*(?:R(?:E(?:M(?:E(?:M(?:B(?:E(?:R)?)?)?)?)?)?)?|F(?:O(?:R(?:G(?:E(?:T)?)?)?)?)?|G(?:U(?:A(?:R(?:D)?)?)?)?)\s*$)/i,
         ''
       );
     }
@@ -4037,14 +4199,17 @@
     let forgottenCount = 0;
 
     if (config.brainEnabled !== false) {
-      const directiveRe = /\[\[\s*(REMEMBER|FORGET)\s*:([\s\S]*?)\]\]/gi;
+      const directiveRe = /\[\[\s*(REMEMBER|FORGET|GUARD)\s*:([\s\S]*?)\]\]/gi;
       let match;
       while ((match = directiveRe.exec(rawText)) !== null) {
         const action = match[1].toUpperCase();
         const payload = match[2].trim();
         if (!payload) continue;
         if (action === 'REMEMBER') {
-          const added = addBrainMemory(payload);
+          const added = addBrainMemory(payload, { kind: 'memory' });
+          if (added) addedItems.push(added);
+        } else if (action === 'GUARD') {
+          const added = addBrainMemory(payload, { kind: 'guard' });
           if (added) addedItems.push(added);
         } else if (action === 'FORGET') {
           forgottenCount += forgetBrainByKeyword(payload);
@@ -4062,6 +4227,7 @@
 
     if (Array.isArray(addedItems)) {
       addedItems.forEach((item) => {
+        const isGuard = item.kind === 'guard';
         const pill = document.createElement('div');
         pill.className = 'brain-saved-pill';
 
@@ -4069,10 +4235,12 @@
         label.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;';
         const iconSpan = document.createElement('span');
         iconSpan.style.flexShrink = '0';
-        iconSpan.textContent = '🧠';
+        iconSpan.textContent = isGuard ? '🛡️' : '🧠';
         const textSpan = document.createElement('span');
         textSpan.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-        textSpan.textContent = `Saved to Brain: ${item.text}`;
+        textSpan.textContent = isGuard
+          ? `Mistake Guard saved: ${item.text}`
+          : `Saved to Brain: ${item.text}`;
         label.appendChild(iconSpan);
         label.appendChild(textSpan);
 
@@ -4117,13 +4285,15 @@
     if (typeof bubble.cloneNode === 'function') {
       const clone = bubble.cloneNode(true);
       clone
-        .querySelectorAll?.('.msg-actions, .code-header, .brain-saved-pill, .fallback-banner')
+        .querySelectorAll?.(
+          '.msg-actions, .code-header, .brain-saved-pill, .fallback-banner, .verify-status-bar, .verify-corrected-banner'
+        )
         ?.forEach((el) => el.remove());
       const txt = (clone.innerText || clone.textContent || '').trim();
       if (txt) return txt;
     }
     return (bubble.innerText || '')
-      .replace(/(?:📋 Copy Answer|⌨️ Konsole AutoType)\s*/g, '')
+      .replace(/(?:📋 Copy Answer|⌨️ Konsole AutoType|🔍 Re-verify)\s*/g, '')
       .trim() || fallbackText || '';
   }
 
@@ -4223,10 +4393,30 @@
     });
   }
 
-  function attachMessageCopyButton(bubble, textToCopy) {
+  function attachMessageCopyButton(bubble, textToCopy, verifyMeta = null) {
     if (!bubble || !textToCopy || bubble.querySelector?.('.msg-actions')) return;
     const actions = document.createElement('div');
     actions.className = 'msg-actions';
+
+    const btnVerify = document.createElement('button');
+    btnVerify.type = 'button';
+    btnVerify.className = 'msg-verify-btn';
+    btnVerify.textContent = '🔍 Re-verify';
+    btnVerify.title = 'Re-verify this answer for calculation/code mistakes & save a non-repeat Mistake Guard';
+    btnVerify.addEventListener('click', () => {
+      if (!requireDrawerAuth()) return;
+      verifyResponseDraft({
+        bubble,
+        modelTurnRef: verifyMeta?.modelTurnRef || null,
+        userTurn: verifyMeta?.userTurn || null,
+        draftText: verifyMeta?.currentText || textToCopy,
+        usedModel: verifyMeta?.usedModel || config.model,
+        manual: true,
+        focusFeedback: verifyMeta?.focusFeedback || '',
+        fallbackBannerHtml: verifyMeta?.fallbackBannerHtml || '',
+        triggerBtn: btnVerify
+      });
+    });
 
     const btnAutotype = document.createElement('button');
     btnAutotype.type = 'button';
@@ -4234,7 +4424,7 @@
     btnAutotype.textContent = '⌨️ Konsole AutoType';
     btnAutotype.title = 'Copy Kali Konsole xdotool AutoType command & save to AutoType folder';
     btnAutotype.addEventListener('click', () => {
-      const payload = extractBubbleAnswerText(bubble, textToCopy);
+      const payload = extractBubbleAnswerText(bubble, verifyMeta?.currentText || textToCopy);
       triggerKonsoleAutoType({
         text: payload,
         isCode: false,
@@ -4248,13 +4438,14 @@
     btn.className = 'msg-copy-btn';
     btn.textContent = '📋 Copy Answer';
     btn.addEventListener('click', () => {
-      const plain = extractBubbleAnswerText(bubble, textToCopy);
+      const plain = extractBubbleAnswerText(bubble, verifyMeta?.currentText || textToCopy);
       navigator.clipboard?.writeText(plain).then(() => {
         btn.textContent = '✓ Copied';
         setTimeout(() => { btn.textContent = '📋 Copy Answer'; }, 2000);
       }).catch(() => {});
     });
 
+    actions.appendChild(btnVerify);
     actions.appendChild(btnAutotype);
     actions.appendChild(btn);
     bubble.appendChild(actions);
@@ -4428,6 +4619,7 @@
   }
 
   const turnPageMeta = new WeakMap();
+  const turnErrorFocus = new WeakMap();
 
   function rollbackUserTurn(userTurn) {
     if (conversationHistory[conversationHistory.length - 1] === userTurn) {
@@ -4496,7 +4688,189 @@
     } catch {}
   }
 
-  function finalizeModelResponse(bubble, fallbackBannerHtml, rawText, userTurn, emptyMsgHtml) {
+  function buildCorrectedBannerHtml(issuesFound, verifierModel) {
+    const issues = Array.isArray(issuesFound) ? issuesFound.filter(Boolean).slice(0, 4) : [];
+    const listHtml = issues.length > 0
+      ? `<ul>${issues.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`
+      : '';
+    const modelNote = verifierModel ? ` (${escapeHtml(verifierModel)})` : '';
+    return `<div class="verify-corrected-banner"><strong>✨ Self-Corrected${modelNote}:</strong> Caught &amp; fixed mistake(s) automatically${listHtml}</div>`;
+  }
+
+  function clearVerifyStatusBar(bubble) {
+    bubble?.querySelector?.('.verify-status-bar')?.remove?.();
+  }
+
+  function setVerifyStatusBar(bubble, kind, text) {
+    if (!bubble) return;
+    let bar = bubble.querySelector?.('.verify-status-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'verify-status-bar';
+      const actionsEl = bubble.querySelector?.('.msg-actions');
+      if (typeof bubble.insertBefore === 'function' && actionsEl && actionsEl.parentNode === bubble) {
+        bubble.insertBefore(bar, actionsEl);
+      } else {
+        bubble.appendChild(bar);
+      }
+    }
+    bar.className = `verify-status-bar ${kind || 'pending'}`;
+    bar.textContent = text || '';
+  }
+
+  function verifyResponseDraft({
+    bubble,
+    modelTurnRef = null,
+    userTurn = null,
+    draftText = '',
+    usedModel = config.model,
+    manual = false,
+    focusFeedback = '',
+    fallbackBannerHtml = '',
+    triggerBtn = null
+  }) {
+    if (!authState.authenticated || !isExtensionAlive() || !bubble || !draftText) return;
+
+    abortActiveVerification();
+    const myEpoch = activeVerificationEpoch;
+    const verifyBtn = triggerBtn || bubble.querySelector?.('.msg-verify-btn') || null;
+    if (verifyBtn) {
+      verifyBtn.disabled = true;
+      verifyBtn.textContent = '⏳ Auditing...';
+    }
+    setVerifyStatusBar(bubble, 'pending', '🔍 Re-verifying answer for mistakes & checking edge cases...');
+
+    let verifyPort;
+    try {
+      verifyPort = chrome.runtime.connect({ name: 'gemini-stream' });
+      activeVerifyPort = verifyPort;
+    } catch {
+      if (verifyBtn) {
+        verifyBtn.disabled = false;
+        verifyBtn.textContent = '🔍 Re-verify';
+      }
+      if (!manual) clearVerifyStatusBar(bubble);
+      else setVerifyStatusBar(bubble, 'warning', '⚠️ Could not start re-verification.');
+      return;
+    }
+
+    let settled = false;
+    const resetVerifyBtn = () => {
+      if (verifyBtn) {
+        verifyBtn.disabled = false;
+        verifyBtn.textContent = '🔍 Re-verify';
+      }
+    };
+
+    verifyPort.onDisconnect.addListener(() => {
+      if (activeVerifyPort === verifyPort) activeVerifyPort = null;
+      resetVerifyBtn();
+      if (!settled && myEpoch === activeVerificationEpoch) {
+        if (!manual) {
+          clearVerifyStatusBar(bubble);
+        } else {
+          setVerifyStatusBar(bubble, 'warning', '⚠️ Re-verification disconnected before completion.');
+        }
+      }
+    });
+
+    verifyPort.onMessage.addListener((msg) => {
+      if (myEpoch !== activeVerificationEpoch) {
+        try { verifyPort.disconnect(); } catch {}
+        return;
+      }
+
+      if (msg.type === 'VERIFY_STATUS') {
+        setVerifyStatusBar(bubble, 'pending', `🔍 ${msg.text}`);
+        return;
+      }
+
+      if (msg.type !== 'VERIFY_RESULT') return;
+      settled = true;
+      resetVerifyBtn();
+      if (activeVerifyPort === verifyPort) activeVerifyPort = null;
+      try { verifyPort.disconnect(); } catch {}
+
+      if (!authState.authenticated || !bubble.parentNode) return;
+
+      if (!msg.ok || msg.verdict === 'SKIPPED') {
+        if (manual) {
+          setVerifyStatusBar(bubble, 'warning', `⚠️ Re-verify skipped: ${msg.error || 'Try again later.'}`);
+        } else {
+          clearVerifyStatusBar(bubble);
+        }
+        return;
+      }
+
+      if (msg.verdict === 'CORRECTED' && msg.correctedResponse) {
+        const { cleanText, addedItems, forgottenCount } = applyBrainDirectives(msg.correctedResponse);
+        const finalCorrected = cleanText || msg.correctedResponse.trim();
+
+        let allAdded = addedItems.slice();
+        const guardText =
+          msg.mistakeRule ||
+          (Array.isArray(msg.issuesFound) && msg.issuesFound[0]
+            ? `Avoid repeating: ${msg.issuesFound[0]}`
+            : '');
+        if (guardText && config.brainEnabled !== false) {
+          const gItem = addBrainMemory(guardText, { kind: 'guard' });
+          if (gItem && !allAdded.some((x) => x.id === gItem.id)) {
+            allAdded.push(gItem);
+          }
+        }
+
+        if (modelTurnRef && Array.isArray(modelTurnRef.parts)) {
+          modelTurnRef.parts = [{ text: finalCorrected }];
+        }
+
+        const bannerHtml = buildCorrectedBannerHtml(msg.issuesFound, msg.verifierModel);
+        bubble.innerHTML = (fallbackBannerHtml || '') + bannerHtml + renderMarkdown(finalCorrected);
+        attachCodeCopyHandlers(bubble);
+        renderBrainSavedPills(bubble, allAdded, forgottenCount);
+        attachMessageCopyButton(bubble, finalCorrected, {
+          userTurn,
+          modelTurnRef,
+          usedModel: msg.verifierModel || usedModel,
+          focusFeedback,
+          fallbackBannerHtml
+        });
+        setVerifyStatusBar(
+          bubble,
+          'passed',
+          `✨ Self-Corrected${msg.verifierModel ? ` (${msg.verifierModel})` : ''}${guardText ? ' · 🛡️ Guard saved' : ''}`
+        );
+        exportCurrentConversation(finalCorrected);
+      } else {
+        const verifierNote = msg.verifierModel ? ` (${msg.verifierModel})` : '';
+        setVerifyStatusBar(bubble, 'passed', `🛡️ Re-verified${verifierNote} — No errors found ✓`);
+      }
+    });
+
+    try {
+      verifyPort.postMessage({
+        type: 'VERIFY_DRAFT',
+        draftModel: usedModel || config.model,
+        draftText,
+        userPrompt: extractUserPromptText(userTurn),
+        lastUserParts: userTurn?.parts || [],
+        mistakeGuards: config.brainEnabled !== false
+          ? brainMemories.filter((m) => m.kind === 'guard').slice(0, 25).map((m) => m.text)
+          : [],
+        failedAttempts: sessionFailedAttempts.slice(-5),
+        focusFeedback: focusFeedback || '',
+        autoFallback: config.autoFallback !== false,
+        manual: Boolean(manual)
+      });
+    } catch {
+      settled = true;
+      resetVerifyBtn();
+      if (activeVerifyPort === verifyPort) activeVerifyPort = null;
+      if (!manual) clearVerifyStatusBar(bubble);
+      else setVerifyStatusBar(bubble, 'warning', '⚠️ Could not dispatch re-verification request.');
+    }
+  }
+
+  function finalizeModelResponse(bubble, fallbackBannerHtml, rawText, userTurn, emptyMsgHtml, opts = {}) {
     if (rawText) {
       const { cleanText, addedItems, forgottenCount } = applyBrainDirectives(rawText);
       const displayText =
@@ -4505,12 +4879,33 @@
       attachCodeCopyHandlers(bubble);
       renderBrainSavedPills(bubble, addedItems, forgottenCount);
       if (displayText) {
-        attachMessageCopyButton(bubble, displayText);
-        conversationHistory.push({
+        const modelTurnRef = {
           role: 'model',
           parts: [{ text: displayText }]
+        };
+        conversationHistory.push(modelTurnRef);
+        const focusFeedback = opts.focusFeedback || turnErrorFocus.get(userTurn) || '';
+        const usedModel = opts.usedModel || config.model;
+        attachMessageCopyButton(bubble, displayText, {
+          userTurn,
+          modelTurnRef,
+          usedModel,
+          focusFeedback,
+          fallbackBannerHtml
         });
         exportCurrentConversation(displayText);
+        if (!opts.stopped && shouldAutoVerify(userTurn, displayText)) {
+          verifyResponseDraft({
+            bubble,
+            modelTurnRef,
+            userTurn,
+            draftText: displayText,
+            usedModel,
+            manual: false,
+            focusFeedback,
+            fallbackBannerHtml
+          });
+        }
         return;
       }
     }
@@ -4529,6 +4924,8 @@
       showReloadBanner();
       return;
     }
+
+    abortActiveVerification();
 
     // Re-apply pageKey if retrying a previously rolled-back turn
     const retryMeta = turnPageMeta.get(userTurn);
@@ -4553,6 +4950,7 @@
       modelBubble,
       accumulatedText: '',
       fallbackBannerHtml: '',
+      usedModel: modelOverride || config.model,
       userTurn,
       finished: false
     };
@@ -4595,6 +4993,7 @@
           chatMessages.scrollTop = chatMessages.scrollHeight;
         }
       } else if (msg.type === 'FALLBACK_USED') {
+        state.usedModel = msg.toModel || state.usedModel;
         state.fallbackBannerHtml = `<div class="fallback-note">⚡ High demand on <strong>${escapeHtml(msg.fromModel)}</strong> — switched to <strong>${escapeHtml(msg.toModel)}</strong></div>`;
       } else if (msg.type === 'CHUNK') {
         state.accumulatedText += msg.text;
@@ -4617,7 +5016,8 @@
           state.fallbackBannerHtml,
           state.accumulatedText,
           userTurn,
-          '<span style="color: #94a3b8; font-style: italic;">No response returned by model.</span>'
+          '<span style="color: #94a3b8; font-style: italic;">No response returned by model.</span>',
+          { usedModel: state.usedModel, stopped: false }
         );
       } else if (msg.type === 'ERROR') {
         state.finished = true;
@@ -4677,7 +5077,8 @@
           activeStreamState.fallbackBannerHtml,
           activeStreamState.accumulatedText,
           activeStreamState.userTurn,
-          '<span style="color: #94a3b8; font-style: italic;">Generation stopped.</span>'
+          '<span style="color: #94a3b8; font-style: italic;">Generation stopped.</span>',
+          { usedModel: activeStreamState.usedModel, stopped: true }
         );
         activeStreamState = null;
       }
@@ -4717,7 +5118,7 @@
           appendMessage('model', 'Usage: `/remember <fact or preference to save>`');
           return;
         }
-        const added = addBrainMemory(fact);
+        const added = addBrainMemory(fact, { kind: 'memory' });
         const disabledNote =
           config.brainEnabled === false ? ' _(Note: Brain memory is currently disabled in Settings.)_' : '';
         const replyBubble = appendMessage(
@@ -4725,6 +5126,31 @@
           added
             ? `Saved to Brain memory: "${added.text}"${disabledNote}`
             : `That memory is already saved in Brain.${disabledNote}`
+        );
+        if (added) {
+          renderBrainSavedPills(replyBubble, [added], 0);
+        }
+        return;
+      }
+
+      const guardMatch = /^\/guard(?:\s+([\s\S]+))?$/i.exec(rawPromptText);
+      if (guardMatch) {
+        const rule = (guardMatch[1] || '').trim();
+        chatTextarea.value = '';
+        chatTextarea.style.height = 'auto';
+        appendMessage('user', rawPromptText);
+        if (!rule) {
+          appendMessage('model', 'Usage: `/guard <mistake to avoid -> verified working fix>`');
+          return;
+        }
+        const added = addBrainMemory(rule, { kind: 'guard' });
+        const disabledNote =
+          config.brainEnabled === false ? ' _(Note: Brain memory is currently disabled in Settings.)_' : '';
+        const replyBubble = appendMessage(
+          'model',
+          added
+            ? `Saved permanent Mistake Guard: "${added.text}"${disabledNote}`
+            : `That Mistake Guard rule is already saved.${disabledNote}`
         );
         if (added) {
           renderBrainSavedPills(replyBubble, [added], 0);
@@ -4842,6 +5268,30 @@
     };
     if (appliedPageKey) {
       turnPageMeta.set(userTurn, { pageKey: appliedPageKey, prevPageKey });
+    }
+
+    if (isUserReportingError(rawPromptText) && conversationHistory.length > 0) {
+      let prevModelText = '';
+      for (let i = conversationHistory.length - 1; i >= 0; i--) {
+        if (conversationHistory[i]?.role === 'model') {
+          prevModelText = (conversationHistory[i].parts || [])
+            .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+            .join('\n')
+            .trim();
+          break;
+        }
+      }
+      if (prevModelText) {
+        sessionFailedAttempts.push({
+          errorReport: rawPromptText.slice(0, 600),
+          badSnippet: prevModelText.slice(0, 600),
+          at: Date.now()
+        });
+        if (sessionFailedAttempts.length > 6) {
+          sessionFailedAttempts = sessionFailedAttempts.slice(-6);
+        }
+        turnErrorFocus.set(userTurn, rawPromptText.slice(0, 600));
+      }
     }
 
     // Append user message to UI
