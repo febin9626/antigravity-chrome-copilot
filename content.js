@@ -1924,13 +1924,13 @@
       </div>
       <div class="form-group">
         <label class="form-checkbox-label">
-          <input type="checkbox" id="check-auto-save"> Auto-save Chats &amp; AutoType to System Folder
+          <input type="checkbox" id="check-auto-save"> Auto-save Chats &amp; AutoType silently (No download popups)
         </label>
       </div>
       <div class="form-group">
-        <label class="form-label" for="input-save-subfolder">System Subfolder (inside ~/Downloads/)</label>
+        <label class="form-label" for="input-save-subfolder">Export Subfolder Name (for Custom Folder / Manual Export)</label>
         <input type="text" id="input-save-subfolder" class="form-input" placeholder="Antigravity-Copilot">
-        <div id="drawer-folder-status" style="font-size: 10px; color: #94a3b8; margin-top: 4px;">Target: ~/Downloads/Antigravity-Copilot</div>
+        <div id="drawer-folder-status" style="font-size: 10px; color: #94a3b8; margin-top: 4px;">Silent archive active (pick Custom Folder for direct Linux disk sync)</div>
         <div style="display: flex; gap: 6px; margin-top: 6px;">
           <button type="button" class="btn-secondary-inline" id="btn-open-folder-setup-drawer">📁 Pick Custom System Folder</button>
           <button type="button" class="btn-secondary-inline" id="btn-export-conv-drawer">💾 Export Chat Now</button>
@@ -2287,7 +2287,7 @@
     updateBrainBadge();
     renderBrainList();
     if (drawerFolderStatus) {
-      drawerFolderStatus.textContent = `Target: ~/Downloads/${sanitizeSubfolderName(config.saveSubfolder)}`;
+      drawerFolderStatus.textContent = `Silent archive active (${sanitizeSubfolderName(config.saveSubfolder)})`;
     }
     if (autotypeToast) {
       autotypeToast.classList.remove('active');
@@ -2690,16 +2690,16 @@
   function refreshDrawerFolderStatus() {
     if (!drawerFolderStatus) return;
     if (!authState.authenticated || !isExtensionAlive()) {
-      drawerFolderStatus.textContent = `Target: ~/Downloads/${sanitizeSubfolderName(config.saveSubfolder)}`;
+      drawerFolderStatus.textContent = `Silent archive active (${sanitizeSubfolderName(config.saveSubfolder)})`;
       return;
     }
     try {
       chrome.runtime.sendMessage({ type: 'GET_FOLDER_STATUS' }, (resp) => {
         if (chrome.runtime.lastError || !resp?.ok) return;
-        const basePath = resp.defaultFolderPath || `~/Downloads/${sanitizeSubfolderName(config.saveSubfolder)}`;
+        const sub = resp.subfolder || sanitizeSubfolderName(config.saveSubfolder);
         drawerFolderStatus.textContent = resp.customFolderName
-          ? `Syncing to: 📁 ${resp.customFolderName} (+ ${basePath})`
-          : `Syncing to: ${basePath}`;
+          ? `Syncing silently to: 📁 ${resp.customFolderName}`
+          : `Silent archive active (${sub}) • Pick Custom Folder for disk sync`;
       });
     } catch {}
   }
@@ -4661,6 +4661,7 @@
           pageUrl: window.location.href || '',
           model: config.model,
           subfolder: config.saveSubfolder,
+          manualDownload: Boolean(manual),
           latestReply: latestReply || serializedMessages[serializedMessages.length - 1]?.text || '',
           messages: serializedMessages
         },
@@ -4675,11 +4676,11 @@
           }
           if (manual) {
             const target = resp.customFolderName
-              ? `${resp.customFolderName} (+ ${resp.defaultFolderPath})`
-              : resp.defaultFolderPath;
-            showAutoTypeToast(`✓ Conversation & AutoType files saved to ${target}`);
+              ? `📁 ${resp.customFolderName}`
+              : `~/Downloads/${resp.subfolder || sanitizeSubfolderName(config.saveSubfolder)}/conversations/${resp.conversationFile}`;
+            showAutoTypeToast(`✓ Exported conversation to ${target}`);
             if (typeof setSettingsKeyStatus === 'function') {
-              setSettingsKeyStatus('ok', `✓ Saved ${resp.conversationFile} & autotype/autotype.sh`);
+              setSettingsKeyStatus('ok', `✓ Saved ${resp.conversationFile} (${resp.savedMode || 'saved'})`);
             }
           }
           refreshDrawerFolderStatus();

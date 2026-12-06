@@ -79,15 +79,15 @@ antigravity-chrome-copilot/
 
 ## ⌨️ Konsole AutoType & Dedicated Conversation Folder
 
-### Automatic Folder Layout (`~/Downloads/Antigravity-Copilot/`)
-Every completed conversation and AutoType snippet is automatically written under `~/Downloads/Antigravity-Copilot/` (customizable subfolder name in Settings) when **Auto-save Chats & AutoType** is enabled:
+### Dedicated Folder Layout (Zero-Popup Silent Sync)
+Every completed conversation and AutoType snippet is saved silently in your encrypted in-extension archive (with zero Chrome download notifications while chatting). Link any dedicated Linux folder once via **📁 Folder** (`folder-setup.html` -> **📁 Pick or Create Custom System Folder**) to write files silently directly to disk:
 - `conversations/<conversationId>_<page-slug>.md` — readable Markdown transcript of the conversation
 - `conversations/<conversationId>_<page-slug>.json` — structured JSON export (`conversationId`, `pageTitle`, `pageUrl`, `model`, `messages`)
 - `autotype/latest-response.txt` — plaintext of the latest AI reply
 - `autotype/latest-code.txt` — latest fenced code block (or explicit snippet from **⌨️ AutoType**)
-- `autotype/autotype.sh` — executable Kali/Linux `xdotool` helper (`bash ~/Downloads/Antigravity-Copilot/autotype/autotype.sh code` or `reply`)
+- `autotype/autotype.sh` — executable Kali/Linux `xdotool` helper (`bash ~/<YourFolder>/autotype/autotype.sh code` or `reply`)
 
-To also sync directly into any arbitrary Linux directory (e.g. `~/Notes/Antigravity`), click **📁 Folder** in the popup or **📁 Pick Custom System Folder** in the drawer Settings (`folder-setup.html`).
+Or click **💾 Export Chat Now** inside Settings anytime to export a single clean `.md` transcript manually to `~/Downloads/<Subfolder>/conversations/`.
 
 ### Typing into Paste-Blocked Websites (Linux / Kali Konsole + `xdotool`)
 1. Requires `xdotool` (`sudo apt install xdotool`).

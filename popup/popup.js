@@ -176,15 +176,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function refreshFolderStatus() {
     if (!folderPathLabel || !authState.authenticated || typeof chrome?.runtime?.sendMessage !== 'function') {
-      if (folderPathLabel) folderPathLabel.textContent = '~/Downloads/Antigravity-Copilot';
+      if (folderPathLabel) folderPathLabel.textContent = 'Silent Archive (Pick 📁 Folder for disk sync)';
       return;
     }
     chrome.runtime.sendMessage({ type: 'GET_FOLDER_STATUS' }, (res) => {
       if (chrome.runtime.lastError || !res?.ok) return;
-      const basePath = res.defaultFolderPath || '~/Downloads/Antigravity-Copilot';
       folderPathLabel.textContent = res.customFolderName
-        ? `📁 ${res.customFolderName} (+ ${basePath})`
-        : basePath;
+        ? `📁 ${res.customFolderName} (Silent Disk Sync)`
+        : `Silent Archive (${res.subfolder || 'Antigravity-Copilot'}) • Pick 📁 Folder`;
     });
   }
 

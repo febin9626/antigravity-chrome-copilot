@@ -127,21 +127,21 @@
 
     <div id="setup-workspace" style="display: none; flex-direction: column; gap: 14px;">
       <section class="card">
-        <div class="card-title">1. Automatic Chrome Downloads Folder (Always Active)</div>
+        <div class="card-title">1. Silent Encrypted Chat Archive (Zero Download Popups)</div>
         <div id="default-folder-status" class="status-pill">
-          Conversations &amp; AutoType files automatically save to:<br>
-          <strong>~/Downloads/Antigravity-Copilot/</strong>
+          Conversations &amp; AutoType payloads save silently inside Antigravity without triggering Chrome download notifications.
         </div>
         <div class="notice">
-          Files created: <code>conversations/&lt;chat&gt;.md</code>, <code>conversations/&lt;chat&gt;.json</code>, <code>autotype/latest-code.txt</code>, <code>autotype/latest-response.txt</code>, and <code>autotype/autotype.sh</code>.
+          Link your Linux folder below for direct, silent disk writing with exact filenames (<code>conversations/&lt;chat&gt;.md</code>, <code>conversations/&lt;chat&gt;.json</code>, <code>autotype/latest-code.txt</code>, <code>autotype/latest-response.txt</code>, and <code>autotype/autotype.sh</code>).
         </div>
       </section>
 
       <section class="card">
-        <div class="card-title">2. Optional Custom System Folder (Any Directory in ~/)</div>
-        <div id="custom-folder-status" class="notice">No custom Linux folder linked yet. Click below to pick or create a separate folder anywhere on your system.</div>
+        <div class="card-title">2. Dedicated Linux System Folder (Silent Direct Disk Sync)</div>
+        <div id="custom-folder-status" class="notice">No custom Linux folder linked yet. Click below to pick or create a folder anywhere on your system (recommended — writes files silently with zero Chrome download popups).</div>
         <div class="row">
           <button type="button" id="btn-pick-custom-folder" class="btn-primary">📁 Pick or Create Custom System Folder</button>
+          <button type="button" id="btn-sync-custom-folder" class="btn-primary" style="display: none; background: #0f766e;">🔄 Sync Saved Chats Now</button>
           <button type="button" id="btn-clear-custom-folder" class="btn-danger" style="display: none;">Unlink Custom Folder</button>
         </div>
       </section>

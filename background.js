@@ -1406,23 +1406,114 @@ chrome.runtime.onInstalled.addListener(() => {
 
 const DEFAULT_SAVE_SUBFOLDER = 'Antigravity-Copilot';
 const CUSTOM_FOLDER_META_KEY = 'antigravityCustomFolderMeta';
+const ARCHIVE_VAULT_PREFIX = 'antigravityConvArchive_';
 const FOLDER_IDB_NAME = 'antigravity_folder_vault_v1';
 const FOLDER_IDB_STORE = 'handles';
 const FOLDER_IDB_RECORD = 'custom_dir_handle';
 
 const antigravityDownloadIds = new Set();
+const pendingDownloadByUrl = new Map();
+const downloadFilenameById = new Map();
 const writtenAutotypeScriptSubfolders = new Set();
+
+if (chrome.downloads?.onDeterminingFilename?.addListener) {
+  chrome.downloads.onDeterminingFilename.addListener((downloadItem, suggest) => {
+    const extId = chrome.runtime?.id;
+    const isOurs =
+      (extId && downloadItem?.byExtensionId === extId) ||
+      antigravityDownloadIds.has(downloadItem?.id) ||
+      downloadFilenameById.has(downloadItem?.id) ||
+      (downloadItem?.url && pendingDownloadByUrl.has(downloadItem.url));
+    if (!isOurs) return;
+    const targetName =
+      downloadFilenameById.get(downloadItem.id) ||
+      pendingDownloadByUrl.get(downloadItem.url) ||
+      '';
+    if (downloadItem?.url) pendingDownloadByUrl.delete(downloadItem.url);
+    if (targetName) {
+      try {
+        suggest({ filename: targetName, conflictAction: 'overwrite' });
+        return true;
+      } catch {}
+    }
+  });
+}
 
 if (chrome.downloads?.onChanged?.addListener) {
   chrome.downloads.onChanged.addListener((delta) => {
     if (!delta || !antigravityDownloadIds.has(delta.id)) return;
     if (delta.state?.current === 'complete' || delta.state?.current === 'interrupted') {
       antigravityDownloadIds.delete(delta.id);
+      downloadFilenameById.delete(delta.id);
       if (delta.state?.current === 'complete' && typeof chrome.downloads?.erase === 'function') {
         try {
           chrome.downloads.erase({ id: delta.id }, () => {});
         } catch {}
       }
+    }
+  });
+}
+
+async function getArchiveVaultStorageKey(sub) {
+  const hashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(sub)));
+  const bytes = new Uint8Array(hashBuf).slice(0, 10);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${ARCHIVE_VAULT_PREFIX}${hex}`;
+}
+
+function buildArchiveVaultAad(sub) {
+  const extId = chrome.runtime?.id || 'antigravity-local';
+  return new TextEncoder().encode(`AGY-ARCHIVE-V1|${extId}|${sub}`);
+}
+
+async function getUserConversationArchive(sub) {
+  if (!sub) return { conversations: [], latestAutotype: {} };
+  const storageKey = await getArchiveVaultStorageKey(sub);
+  const data = await storageGet('local', [storageKey]);
+  const env = data[storageKey];
+  if (!env || !env.ct || !env.iv) {
+    return { conversations: [], latestAutotype: {} };
+  }
+  try {
+    const masterKey = await getOrCreateDeviceMasterKey(false);
+    if (!masterKey) return { conversations: [], latestAutotype: {} };
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: base64ToBytes(env.iv), additionalData: buildArchiveVaultAad(sub) },
+      masterKey,
+      base64ToBytes(env.ct)
+    );
+    const parsed = JSON.parse(new TextDecoder().decode(plainBuf));
+    return {
+      conversations: Array.isArray(parsed?.conversations) ? parsed.conversations : [],
+      latestAutotype: parsed?.latestAutotype && typeof parsed.latestAutotype === 'object' ? parsed.latestAutotype : {}
+    };
+  } catch {
+    return { conversations: [], latestAutotype: {} };
+  }
+}
+
+async function saveUserConversationArchive(sub, archive) {
+  if (!sub) return;
+  const normalized = {
+    conversations: Array.isArray(archive?.conversations) ? archive.conversations.slice(0, 40) : [],
+    latestAutotype: archive?.latestAutotype && typeof archive.latestAutotype === 'object' ? archive.latestAutotype : {}
+  };
+  const masterKey = await getOrCreateDeviceMasterKey(true);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plainBytes = new TextEncoder().encode(JSON.stringify(normalized));
+  const ctBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: buildArchiveVaultAad(sub) },
+    masterKey,
+    plainBytes
+  );
+  const storageKey = await getArchiveVaultStorageKey(sub);
+  await storageSet('local', {
+    [storageKey]: {
+      v: 1,
+      iv: bytesToBase64(iv),
+      ct: bytesToBase64(new Uint8Array(ctBuf)),
+      count: normalized.conversations.length,
+      updatedAt: Date.now()
     }
   });
 }
@@ -1561,6 +1652,7 @@ function downloadFileToSubfolder(relativePath, content, mimeType = 'text/plain')
       }
       const bytes = new TextEncoder().encode(String(content ?? ''));
       const dataUrl = `data:${mimeType};charset=utf-8;base64,${bytesToBase64(bytes)}`;
+      pendingDownloadByUrl.set(dataUrl, relativePath);
       chrome.downloads.download(
         {
           url: dataUrl,
@@ -1570,9 +1662,12 @@ function downloadFileToSubfolder(relativePath, content, mimeType = 'text/plain')
         },
         (downloadId) => {
           if (chrome.runtime?.lastError || !downloadId) {
+            pendingDownloadByUrl.delete(dataUrl);
             resolve(false);
           } else {
             antigravityDownloadIds.add(downloadId);
+            downloadFilenameById.set(downloadId, relativePath);
+            setTimeout(() => pendingDownloadByUrl.delete(dataUrl), 5000);
             resolve(true);
           }
         }
@@ -1583,21 +1678,26 @@ function downloadFileToSubfolder(relativePath, content, mimeType = 'text/plain')
   });
 }
 
-async function saveSystemFolderFile(subfolder, subDir, filename, content, mimeType = 'text/plain') {
+async function saveSystemFolderFile(subfolder, subDir, filename, content, mimeType = 'text/plain', { allowChromeDownload = false } = {}) {
   const safeSub = sanitizeSubfolderName(subfolder);
   const relPath = subDir ? `${safeSub}/${subDir}/${filename}` : `${safeSub}/${filename}`;
-  const [dlOk, customOk] = await Promise.all([
-    downloadFileToSubfolder(relPath, content, mimeType),
-    writeToCustomDirectory(subDir, filename, content)
-  ]);
+  const customOk = await writeToCustomDirectory(subDir, filename, content);
+  let dlOk = false;
+  // Never fire Chrome downloads automatically (avoids repeated desktop download popups/download.txt files);
+  // only download when explicitly requested by user and no linked custom folder already wrote to disk.
+  if (allowChromeDownload && !customOk) {
+    dlOk = await downloadFileToSubfolder(relPath, content, mimeType);
+  }
   return { dlOk, customOk, relPath };
 }
 
-async function ensureAutotypeScriptExists(subfolder) {
+async function ensureAutotypeScriptExists(subfolder, { allowChromeDownload = false } = {}) {
   const safeSub = sanitizeSubfolderName(subfolder);
   if (writtenAutotypeScriptSubfolders.has(safeSub)) return;
   const scriptText = buildAutotypeShellScript();
-  const res = await saveSystemFolderFile(safeSub, 'autotype', 'autotype.sh', scriptText, 'text/x-shellscript');
+  const res = await saveSystemFolderFile(safeSub, 'autotype', 'autotype.sh', scriptText, 'text/x-shellscript', {
+    allowChromeDownload
+  });
   if (res.dlOk || res.customOk) {
     writtenAutotypeScriptSubfolders.add(safeSub);
   }
@@ -1612,13 +1712,14 @@ async function getFolderStatusInternal() {
   const subfolder = sanitizeSubfolderName(syncData.saveSubfolder);
   const autoSaveConversations = syncData.autoSaveConversations !== undefined ? Boolean(syncData.autoSaveConversations) : true;
   const customFolderMeta = localData[CUSTOM_FOLDER_META_KEY] || null;
+  const customFolderName = customFolderMeta?.name || '';
   return {
     ok: true,
     authenticated: Boolean(authSession.authenticated),
     autoSaveConversations,
     subfolder,
-    defaultFolderPath: `~/Downloads/${subfolder}`,
-    customFolderName: customFolderMeta?.name || ''
+    defaultFolderPath: customFolderName ? `📁 ${customFolderName}` : `Silent Archive (${subfolder})`,
+    customFolderName
   };
 }
 
@@ -1639,6 +1740,7 @@ async function exportConversationToFolders(payload = {}) {
   const titleSlug = sanitizeFileSlug(payload.pageTitle || 'conversation', 'chat');
   const fileBase = `${convId}_${titleSlug}`;
   const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  const manualDownload = Boolean(payload.manualDownload);
 
   const mdLines = [
     `# Antigravity Conversation`,
@@ -1656,6 +1758,7 @@ async function exportConversationToFolders(payload = {}) {
     const roleLabel = turn.role === 'user' ? '## 👤 User' : '## ✨ Antigravity';
     mdLines.push(roleLabel, '', String(turn.text || '').trim(), '');
   }
+  const mdText = mdLines.join('\n');
 
   const jsonPayload = JSON.stringify(
     {
@@ -1674,29 +1777,66 @@ async function exportConversationToFolders(payload = {}) {
     2
   );
 
-  const writes = [
-    ensureAutotypeScriptExists(subfolder),
-    saveSystemFolderFile(subfolder, 'conversations', `${fileBase}.md`, mdLines.join('\n'), 'text/markdown'),
-    saveSystemFolderFile(subfolder, 'conversations', `${fileBase}.json`, jsonPayload, 'application/json')
-  ];
+  // Always save silently into encrypted local conversation & AutoType archive (zero Chrome download popups)
+  const archive = await getUserConversationArchive(authSession.user.id);
+  const filteredConvs = archive.conversations.filter((c) => c.fileBase !== fileBase);
+  filteredConvs.unshift({
+    conversationId: convId,
+    fileBase,
+    pageTitle: payload.pageTitle || 'Conversation',
+    updatedAt: Date.now(),
+    mdText,
+    jsonPayload
+  });
+  archive.conversations = filteredConvs.slice(0, 40);
 
   const latestReply = normalizeAutoTypeText(payload.latestReply || '');
+  const codeBlocks = latestReply.trim() ? extractFencedCodeBlocks(latestReply) : [];
+  if (latestReply.trim()) {
+    archive.latestAutotype = {
+      ...(archive.latestAutotype || {}),
+      latestResponse: `${latestReply.trimEnd()}\n`,
+      latestCode: codeBlocks.length > 0 ? `${codeBlocks[0]}\n` : archive.latestAutotype?.latestCode || '',
+      updatedAt: Date.now()
+    };
+  }
+  await saveUserConversationArchive(authSession.user.id, archive);
+
+  // Silently sync to linked Custom Folder (if File System Access permission is granted),
+  // and ONLY download the single Markdown transcript when user explicitly clicked "Export Chat Now".
+  const writes = [
+    ensureAutotypeScriptExists(subfolder, { allowChromeDownload: false }),
+    saveSystemFolderFile(subfolder, 'conversations', `${fileBase}.md`, mdText, 'text/markdown', {
+      allowChromeDownload: manualDownload
+    }),
+    saveSystemFolderFile(subfolder, 'conversations', `${fileBase}.json`, jsonPayload, 'application/json', {
+      allowChromeDownload: false
+    })
+  ];
+
   if (latestReply.trim()) {
     writes.push(
-      saveSystemFolderFile(subfolder, 'autotype', 'latest-response.txt', `${latestReply.trimEnd()}\n`, 'text/plain')
+      saveSystemFolderFile(subfolder, 'autotype', 'latest-response.txt', `${latestReply.trimEnd()}\n`, 'text/plain', {
+        allowChromeDownload: false
+      })
     );
-    const codeBlocks = extractFencedCodeBlocks(latestReply);
     if (codeBlocks.length > 0) {
       writes.push(
-        saveSystemFolderFile(subfolder, 'autotype', 'latest-code.txt', `${codeBlocks[0]}\n`, 'text/plain')
+        saveSystemFolderFile(subfolder, 'autotype', 'latest-code.txt', `${codeBlocks[0]}\n`, 'text/plain', {
+          allowChromeDownload: false
+        })
       );
     }
   }
 
-  await Promise.all(writes);
+  const writeResults = await Promise.all(writes);
+  const mdWrite = writeResults[1];
+  const savedMode = mdWrite?.customOk ? 'custom-folder' : mdWrite?.dlOk ? 'downloads' : 'internal-archive';
+
   const status = await getFolderStatusInternal();
   return {
     ok: true,
+    savedMode,
     subfolder: status.subfolder,
     defaultFolderPath: status.defaultFolderPath,
     customFolderName: status.customFolderName,
@@ -1706,7 +1846,7 @@ async function exportConversationToFolders(payload = {}) {
 
 async function saveAutoTypeSnippetToFolders({ text = '', isCode = true, delayMs = 12 } = {}) {
   const authSession = await getVerifiedGmailSession();
-  if (!authSession.authenticated) {
+  if (!authSession.authenticated || !authSession.user?.id) {
     return {
       ok: false,
       status: 401,
@@ -1722,17 +1862,31 @@ async function saveAutoTypeSnippetToFolders({ text = '', isCode = true, delayMs 
   }
 
   const targetFile = isCode ? 'latest-code.txt' : 'latest-response.txt';
+  const fileBody = `${normalized}\n`;
+
+  const archive = await getUserConversationArchive(authSession.user.id);
+  archive.latestAutotype = {
+    ...(archive.latestAutotype || {}),
+    [isCode ? 'latestCode' : 'latestResponse']: fileBody,
+    updatedAt: Date.now()
+  };
+
   await Promise.all([
-    ensureAutotypeScriptExists(subfolder),
-    saveSystemFolderFile(subfolder, 'autotype', targetFile, `${normalized}\n`, 'text/plain')
+    saveUserConversationArchive(authSession.user.id, archive),
+    ensureAutotypeScriptExists(subfolder, { allowChromeDownload: false }),
+    saveSystemFolderFile(subfolder, 'autotype', targetFile, fileBody, 'text/plain', {
+      allowChromeDownload: false
+    })
   ]);
 
+  const status = await getFolderStatusInternal();
+  const cmdFolder = status.customFolderName ? `~/${status.customFolderName}` : `~/Downloads/${subfolder}`;
   return {
     ok: true,
     subfolder,
-    fileSaved: targetFile,
+    fileSaved: status.customFolderName ? `${status.customFolderName}/autotype/${targetFile}` : targetFile,
     konsoleCommand: buildKonsoleAutoTypeCommand(normalized, delayMs),
-    folderCommand: `bash ~/Downloads/${subfolder}/autotype/autotype.sh ${isCode ? 'code' : 'reply'}`
+    folderCommand: `bash ${cmdFolder}/autotype/autotype.sh ${isCode ? 'code' : 'reply'}`
   };
 }
 
@@ -1897,6 +2051,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       })
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to open folder setup') }));
+    return true;
+  }
+  if (msg?.type === 'GET_ARCHIVED_CONVERSATIONS') {
+    getVerifiedGmailSession()
+      .then(async (authSession) => {
+        if (!authSession.authenticated || !authSession.user?.id) {
+          return { ok: false, status: 401, authRequired: true, error: 'Gmail sign-in required.' };
+        }
+        const archive = await getUserConversationArchive(authSession.user.id);
+        return {
+          ok: true,
+          conversations: archive.conversations,
+          latestAutotype: archive.latestAutotype
+        };
+      })
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to read conversation archive') }));
     return true;
   }
   if (msg?.type === 'SAVE_CONVERSATION_EXPORT') {

@@ -91,13 +91,43 @@ function buildAutotypeShellScript() {
   ].join('\n');
 }
 
+async function writeHandleFile(dirHandle, subDir, filename, content) {
+  const targetDir = subDir ? await dirHandle.getDirectoryHandle(subDir, { create: true }) : dirHandle;
+  const fileHandle = await targetDir.getFileHandle(filename, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(content);
+  await writable.close();
+}
+
 async function seedCustomDirectory(dirHandle) {
   await dirHandle.getDirectoryHandle('conversations', { create: true });
-  const autoDir = await dirHandle.getDirectoryHandle('autotype', { create: true });
-  const scriptFile = await autoDir.getFileHandle('autotype.sh', { create: true });
-  const writable = await scriptFile.createWritable();
-  await writable.write(buildAutotypeShellScript());
-  await writable.close();
+  await writeHandleFile(dirHandle, 'autotype', 'autotype.sh', buildAutotypeShellScript());
+}
+
+async function syncArchiveToDirectory(dirHandle) {
+  const archiveResp = await new Promise((resolve) => {
+    try {
+      chrome.runtime.sendMessage({ type: 'GET_ARCHIVED_CONVERSATIONS' }, (resp) => {
+        resolve(resp || null);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+  if (!archiveResp?.ok) return 0;
+
+  let count = 0;
+  const convs = Array.isArray(archiveResp.conversations) ? archiveResp.conversations : [];
+  for (const c of convs) {
+    if (!c?.fileBase) continue;
+    if (c.mdText) await writeHandleFile(dirHandle, 'conversations', `${c.fileBase}.md`, c.mdText);
+    if (c.jsonPayload) await writeHandleFile(dirHandle, 'conversations', `${c.fileBase}.json`, c.jsonPayload);
+    count += 1;
+  }
+  const auto = archiveResp.latestAutotype || {};
+  if (auto.latestResponse) await writeHandleFile(dirHandle, 'autotype', 'latest-response.txt', auto.latestResponse);
+  if (auto.latestCode) await writeHandleFile(dirHandle, 'autotype', 'latest-code.txt', auto.latestCode);
+  return count;
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -106,6 +136,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const defaultStatus = document.getElementById('default-folder-status');
   const customStatus = document.getElementById('custom-folder-status');
   const btnPick = document.getElementById('btn-pick-custom-folder');
+  const btnSync = document.getElementById('btn-sync-custom-folder');
   const btnClear = document.getElementById('btn-clear-custom-folder');
   const cmdPreview = document.getElementById('konsole-cmd-preview');
   const btnCopyCmd = document.getElementById('btn-copy-folder-cmd');
@@ -115,13 +146,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     toastEl.textContent = msg;
     setTimeout(() => {
       if (toastEl.textContent === msg) toastEl.textContent = '';
-    }, 3000);
+    }, 3500);
   }
 
   async function refreshCustomStatus() {
     const handle = await readSavedFolderHandle();
     if (!handle) {
-      customStatus.textContent = 'No custom Linux folder linked yet. Click below to pick or create a separate folder anywhere on your system.';
+      customStatus.textContent = 'No custom Linux folder linked yet. Click below to pick or create a separate folder anywhere on your system (zero Chrome download popups).';
+      if (btnSync) btnSync.style.display = 'none';
       btnClear.style.display = 'none';
       return;
     }
@@ -129,9 +161,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       ? await handle.queryPermission({ mode: 'readwrite' })
       : 'prompt';
     customStatus.innerHTML = perm === 'granted'
-      ? `✓ Custom folder linked: <strong>${handle.name}</strong> (conversations/ &amp; autotype/ synced automatically)`
-      : `Linked folder: <strong>${handle.name}</strong> (click Pick Folder again to re-grant write permission)`;
+      ? `✓ Custom folder linked: <strong>${handle.name}</strong> (conversations/ &amp; autotype/ synced silently with zero popups)`
+      : `Linked folder: <strong>${handle.name}</strong> (click Pick Folder or Sync Saved Chats Now to grant write permission)`;
+    if (btnSync) btnSync.style.display = 'inline-block';
     btnClear.style.display = 'inline-block';
+    if (cmdPreview && handle.name) {
+      cmdPreview.textContent = `bash ~/${handle.name}/autotype/autotype.sh code`;
+    }
   }
 
   chrome.runtime.sendMessage({ type: 'GET_FOLDER_STATUS' }, async (resp) => {
@@ -144,8 +180,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     authGateBox.style.display = 'none';
     setupWorkspace.style.display = 'flex';
     const sub = resp.subfolder || 'Antigravity-Copilot';
-    defaultStatus.innerHTML = `Conversations &amp; AutoType files automatically save to:<br><strong>~/Downloads/${sub}/</strong>`;
-    cmdPreview.textContent = `bash ~/Downloads/${sub}/autotype/autotype.sh code`;
+    defaultStatus.innerHTML = `Silent encrypted archive active (<strong>${sub}</strong>) — chatting never triggers Chrome download popups.`;
+    cmdPreview.textContent = resp.customFolderName
+      ? `bash ~/${resp.customFolderName}/autotype/autotype.sh code`
+      : `bash ~/Downloads/${sub}/autotype/autotype.sh code`;
     await refreshCustomStatus();
   });
 
@@ -162,10 +200,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
       }
       await seedCustomDirectory(handle);
+      const syncedCount = await syncArchiveToDirectory(handle);
       await saveFolderHandle(handle);
       chrome.runtime.sendMessage({ type: 'SET_CUSTOM_FOLDER_META', folderName: handle.name });
       await refreshCustomStatus();
-      showToast(`✓ Linked custom folder "${handle.name}" with conversations/ and autotype/!`);
+      showToast(`✓ Linked "${handle.name}" & synced ${syncedCount} conversation(s) + autotype/ silently!`);
     } catch (err) {
       if (err?.name !== 'AbortError') {
         showToast(`Could not link folder: ${err?.message || 'Error'}`);
@@ -173,11 +212,31 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  btnSync?.addEventListener('click', async () => {
+    const handle = await readSavedFolderHandle();
+    if (!handle) return;
+    try {
+      const perm = typeof handle.requestPermission === 'function'
+        ? await handle.requestPermission({ mode: 'readwrite' })
+        : 'granted';
+      if (perm !== 'granted') {
+        showToast('Write permission denied.');
+        return;
+      }
+      await seedCustomDirectory(handle);
+      const syncedCount = await syncArchiveToDirectory(handle);
+      await refreshCustomStatus();
+      showToast(`✓ Synced ${syncedCount} conversation(s) & AutoType files into "${handle.name}"!`);
+    } catch (err) {
+      showToast(`Sync failed: ${err?.message || 'Error'}`);
+    }
+  });
+
   btnClear.addEventListener('click', async () => {
     await deleteFolderHandle();
     chrome.runtime.sendMessage({ type: 'SET_CUSTOM_FOLDER_META', folderName: '' });
     await refreshCustomStatus();
-    showToast('Custom folder unlinked (Downloads/Antigravity-Copilot remains active).');
+    showToast('Custom folder unlinked (silent internal archive remains active).');
   });
 
   btnCopyCmd.addEventListener('click', () => {
