@@ -21,7 +21,7 @@ An on-screen AI assistant extension for Google Chrome inspired by the Claude ext
 - **Konsole/Terminal AutoType (On-Demand Only for Paste-Blocked Sites)**: Antigravity keeps normal answers clean and only outputs Konsole `xdotool` commands when you explicitly ask for AutoType in chat, or when you click **⌨️ AutoType** on a code block / **⌨️ Konsole AutoType** on a reply (generating a safe single-line base64 `xdotool type --clearmodifiers --delay 12 --file -` command + `autotype/autotype.sh`).
 - **Press `Enter` to Send (`Shift+Enter` for New Line)**: Capture-phase keyboard handling submits messages reliably with `Enter` / `NumpadEnter` even on websites that intercept keyboard events.
 - **Dedicated System Folder Conversation & AutoType Storage**: Automatically exports every completed conversation (`conversations/<id>_<slug>.md` and `.json`) and the latest AutoType payloads (`autotype/latest-response.txt`, `autotype/latest-code.txt`, `autotype/autotype.sh`) into `~/Downloads/Antigravity-Copilot/` (customizable subfolder), with an optional `folder-setup.html` File System Access API picker (`📁 Pick Custom System Folder`) for syncing directly to any chosen Linux folder.
-- **Reliable `Alt + A` Shortcut**: Wired via both Chrome `commands` and an in-tab capture-phase listener with automatic re-injection into open tabs on reload and graceful `Refresh Tab` recovery.
+- **Cross-Platform Shortcut (`Command + A` on macOS / `Alt + A` on Linux & Windows)**: Wired via both Chrome `commands` (`"mac": "Command+A"`, `"default": "Alt+A"`) and an in-tab capture-phase listener with automatic re-injection into open tabs on reload and graceful `Refresh Tab` recovery.
 - **Latest Gemini Model Generation**: Full support for next-gen models:
   - **Gemini 4 Hydrogen** (`gemini-4-hydrogen`): Flagship daily driver with 1M unified context and fast agentic execution.
   - **Gemini 4 Neon** (`gemini-4-neon`): Frontier-level reasoning and complex problem solving.
@@ -70,28 +70,26 @@ antigravity-chrome-copilot/
      /home/febin/.gemini/antigravity/scratch/antigravity-chrome-copilot
      ```
 4. **Sign In with Gmail & Seal Your Gemini API Key**:
-   - Click the Antigravity icon in your Chrome toolbar (or press `Alt + A` on any webpage).
+   - Click the Antigravity icon in your Chrome toolbar (or press **`Command + A`** on macOS / **`Alt + A`** on Linux & Windows on any webpage).
    - Click **Sign In with Gmail** (uses your signed-in Chrome Gmail profile automatically in 1 click, or lets you unlock via **Gmail + Lock PIN** if your Chrome profile is not signed in).
    - Once signed in, enter your [Google AI Studio API Key](https://aistudio.google.com/api-keys) in Settings or the popup and click **Verify & Save Settings** (the key is sealed immediately to your Gmail identity and never displayed again).
 5. **Use Anywhere**:
-   - Press `Alt + A` or click the purple floating tab on the right edge of any webpage to open the copilot!
+   - Press **`Command + A`** (macOS) or **`Alt + A`** (Linux/Windows), or click the purple floating tab on the right edge of any webpage to open the copilot!
    - Highlight any text to see the instant action tooltip.
    - Click **Summarize this webpage** to get an instant breakdown.
 
-## ⌨️ Konsole AutoType & Dedicated Conversation Folder
+## ⌨️ Terminal / Konsole AutoType & Dedicated Conversation Folder
 
 ### Dedicated Folder Layout (Zero-Popup Silent Sync)
-Every completed conversation and AutoType snippet is saved silently in your encrypted in-extension archive (with zero Chrome download notifications while chatting). Link any dedicated Linux folder once via **📁 Folder** (`folder-setup.html` -> **📁 Pick or Create Custom System Folder**) to write files silently directly to disk:
+Every completed conversation and AutoType snippet is saved silently in your encrypted in-extension archive (with zero Chrome download notifications while chatting). Link any dedicated Linux or macOS system folder once via **📁 Folder** (`folder-setup.html` -> **📁 Pick or Create Custom System Folder**) to write files silently directly to disk:
 - `conversations/<conversationId>_<page-slug>.md` — readable Markdown transcript of the conversation
 - `conversations/<conversationId>_<page-slug>.json` — structured JSON export (`conversationId`, `pageTitle`, `pageUrl`, `model`, `messages`)
 - `autotype/latest-response.txt` — plaintext of the latest AI reply
 - `autotype/latest-code.txt` — latest fenced code block (or explicit snippet from **⌨️ AutoType**)
-- `autotype/autotype.sh` — executable Kali/Linux `xdotool` helper (`bash ~/<YourFolder>/autotype/autotype.sh code` or `reply`)
+- `autotype/autotype.sh` — cross-platform helper using `xdotool` on Linux and built-in `osascript` on macOS (`bash ~/<YourFolder>/autotype/autotype.sh code` or `reply`)
 
 Or click **💾 Export Chat Now** inside Settings anytime to export a single clean `.md` transcript manually to `~/Downloads/<Subfolder>/conversations/`.
 
-### Typing into Paste-Blocked Websites (Linux / Kali Konsole + `xdotool`)
-1. Requires `xdotool` (`sudo apt install xdotool`).
-2. Click **⌨️ AutoType** on any code block or **⌨️ Konsole AutoType** on any AI reply.
-3. Antigravity copies a safe single-line base64 `xdotool type --clearmodifiers --delay 12 --file -` command with a 5-second countdown to your clipboard and updates `autotype/latest-code.txt` (or `latest-response.txt`).
-4. Paste the command into Konsole (`Ctrl+Shift+V`), press Enter, and focus the paste-blocked editor within 5 seconds.
+### Typing into Paste-Blocked Websites
+- **On Linux (Konsole + `xdotool`)**: Requires `xdotool` (`sudo apt install xdotool`). Click **⌨️ AutoType** on any code block or reply, paste the command into Konsole (`Ctrl+Shift+V`), press Enter, and focus the paste-blocked field within 5 seconds.
+- **On macOS (Terminal + built-in `osascript`)**: Click **⌨️ AutoType** on any code block or reply, paste the command into Terminal (`Cmd+V`), press Return, and click inside the paste-blocked field within 5 seconds (grant Accessibility permission to Terminal if prompted by macOS).

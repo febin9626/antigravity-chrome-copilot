@@ -27,6 +27,12 @@
   let pendingImages = []; // [{ id, mimeType, data, dataUrl, name }]
   let brainMemories = []; // [{ id, text, createdAt }]
 
+  const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(
+    navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || ''
+  );
+  const TOGGLE_SHORTCUT_LABEL = IS_MAC ? 'Command+A' : 'Alt+A';
+  const PASTE_SHORTCUT_LABEL = IS_MAC ? 'Cmd+V' : 'Ctrl+V';
+
   const KNOWN_MODELS = [
     'gemini-4-hydrogen',
     'gemini-4-neon',
@@ -100,7 +106,7 @@
   function isUserRequestingAutoType(text) {
     const s = String(text || '').trim();
     if (!s) return false;
-    return /\b(auto[\s-]?type|xdotool|konsole(?:\s+command)?|paste[\s-]?(?:block|restrict|disable|lock)|block(?:s|ed|ing)?\s+(?:copy[\s/]+)?paste|can'?t\s+paste|cannot\s+paste|without\s+pasting)\b/i.test(s);
+    return /\b(auto[\s-]?type|xdotool|osascript|konsole(?:\s+command)?|terminal\s+command|paste[\s-]?(?:block|restrict|disable|lock)|block(?:s|ed|ing)?\s+(?:copy[\s/]+)?paste|can'?t\s+paste|cannot\s+paste|without\s+pasting)\b/i.test(s);
   }
 
   function sanitizeSubfolderName(name) {
@@ -150,6 +156,10 @@
     const normalized = normalizeAutoTypePayload(text);
     const safeDelay = Math.max(2, Math.min(200, Math.round(Number(delayMs) || 12)));
     const b64 = encodeUtf8Base64(normalized);
+    if (IS_MAC) {
+      const delaySec = (safeDelay / 1000).toFixed(3);
+      return `for i in 5 4 3 2 1; do printf "\\rTyping in %ss... " "$i"; sleep 1; done; echo "Go!"; osascript -e 'on run argv' -e 'set txt to do shell script "printf %s " & quoted form of (item 1 of argv) & " | base64 -D"' -e 'tell application "System Events"' -e 'repeat with c in characters of txt' -e 'if (c as text) is linefeed then' -e 'key code 36' -e 'else' -e 'keystroke (c as text)' -e 'end if' -e 'delay ${delaySec}' -e 'end repeat' -e 'end tell' -e 'end run' '${b64}'`;
+    }
     return `for i in 5 4 3 2 1; do printf "\\rTyping in %ss... " "$i"; sleep 1; done; echo "Go!"; printf '%s' '${b64}' | base64 -d | xdotool type --clearmodifiers --delay ${safeDelay} --file -`;
   }
 
@@ -1771,7 +1781,7 @@
   // Render FAB Tab (Edge Trigger)
   const fab = document.createElement('div');
   fab.className = 'copilot-fab';
-  fab.title = 'Open Antigravity Copilot (Alt+A)';
+  fab.title = `Open Antigravity Copilot (${TOGGLE_SHORTCUT_LABEL})`;
   fab.innerHTML = `${icons.sparkle}<span>Antigravity</span>`;
   shadow.appendChild(fab);
 
@@ -1804,7 +1814,7 @@
         </div>
         <button class="icon-btn" id="btn-clear-chat" title="Clear Chat History">${icons.trash}</button>
         <button class="icon-btn" id="btn-toggle-settings" title="Settings">${icons.gear}</button>
-        <button class="icon-btn" id="btn-close-drawer" title="Close (Alt+A)">${icons.close}</button>
+        <button class="icon-btn" id="btn-close-drawer" title="Close (${TOGGLE_SHORTCUT_LABEL})">${icons.close}</button>
       </div>
     </header>
 
@@ -1957,7 +1967,7 @@
       <div class="empty-state" id="empty-state">
         <div class="empty-icon">${icons.sparkle}</div>
         <div class="empty-title">Ready when you are</div>
-        <div class="empty-subtitle">Paste screenshots (Ctrl+V), save long-term facts to Brain, summarize pages, or chat without switching tabs.</div>
+        <div class="empty-subtitle">Paste screenshots (${PASTE_SHORTCUT_LABEL}), save long-term facts to Brain, summarize pages, or chat without switching tabs.</div>
         <div class="quick-actions">
           <div class="quick-chip" id="chip-summarize">
             ${icons.summary}
@@ -1981,10 +1991,10 @@
       <div id="attachment-preview" style="display: none;"></div>
       <div id="image-preview-strip" class="image-preview-strip"></div>
       <div class="input-container" id="input-container">
-        <textarea class="chat-textarea" id="chat-textarea" placeholder="Ask Antigravity (Enter to send, Shift+Enter newline, Ctrl+V image)..." rows="1"></textarea>
+        <textarea class="chat-textarea" id="chat-textarea" placeholder="Ask Antigravity (Enter to send, Shift+Enter newline, ${PASTE_SHORTCUT_LABEL} image)..." rows="1"></textarea>
         <input type="file" id="input-image-file" accept="image/*" multiple style="display: none;">
         <div class="input-tools">
-          <button type="button" class="tool-btn" id="btn-attach-image" title="Attach or paste image (Ctrl+V)">
+          <button type="button" class="tool-btn" id="btn-attach-image" title="Attach or paste image (${PASTE_SHORTCUT_LABEL})">
             ${icons.image}
           </button>
           <button class="send-btn" id="btn-send-message" title="Send message (Enter)">
@@ -1997,7 +2007,7 @@
           <span class="auto-read-dot"></span>
           <span id="auto-read-label">Auto-reading tab</span>
         </button>
-        <span id="token-hint">Ctrl+V image • Alt+A toggle</span>
+        <span id="token-hint">${PASTE_SHORTCUT_LABEL} image • ${TOGGLE_SHORTCUT_LABEL} toggle</span>
       </div>
     </footer>
   `;
@@ -4149,11 +4159,13 @@
     const promptTextForCheck = extractUserPromptText(userTurn);
     if (isUserRequestingAutoType(promptTextForCheck)) {
       sections.push(
-        '[AUTOTYPE REQUESTED BY USER]\nThe user explicitly asked for an AutoType command. Provide a clean, single-line Linux Konsole command using `for i in 5 4 3 2 1; do printf "\\rTyping in %ss... " "$i"; sleep 1; done; echo "Go!"; printf \'%s\' \'<BASE64>\' | base64 -d | xdotool type --clearmodifiers --delay 12 --file -` cleanly.'
+        IS_MAC
+          ? '[AUTOTYPE REQUESTED BY USER]\nThe user is on macOS and explicitly asked for an AutoType command. Provide a clean single-line macOS Terminal `osascript` (System Events keystroke) + `base64 -D` AutoType command so it can type directly into paste-blocked websites.'
+          : '[AUTOTYPE REQUESTED BY USER]\nThe user explicitly asked for an AutoType command. Provide a clean, single-line Linux Konsole command using `for i in 5 4 3 2 1; do printf "\\rTyping in %ss... " "$i"; sleep 1; done; echo "Go!"; printf \'%s\' \'<BASE64>\' | base64 -d | xdotool type --clearmodifiers --delay 12 --file -` cleanly.'
       );
     } else {
       sections.push(
-        '[AUTOTYPE OUTPUT POLICY]\nThe user did NOT ask for an AutoType command. Strictly do NOT include, print, or display any `xdotool`, `base64 -d`, sleep countdown loop, or `autotype.sh` command inside your response.'
+        '[AUTOTYPE OUTPUT POLICY]\nThe user did NOT ask for an AutoType command. Strictly do NOT include, print, or display any `xdotool`, `osascript`, `base64`, sleep countdown loop, or `autotype.sh` command inside your response.'
       );
     }
 
@@ -4337,10 +4349,11 @@
     }
 
     const fallbackCmd = buildKonsoleAutoTypeCommand(normalized, 12);
+    const termApp = IS_MAC ? 'macOS Terminal' : 'Konsole';
     const markCopied = (toastMsg) => {
       if (buttonEl) {
         buttonEl.classList?.add('copied');
-        buttonEl.textContent = '✓ Konsole Cmd Copied';
+        buttonEl.textContent = IS_MAC ? '✓ Mac Cmd Copied' : '✓ Konsole Cmd Copied';
         setTimeout(() => {
           buttonEl.classList?.remove('copied');
           buttonEl.textContent = defaultLabel;
@@ -4354,7 +4367,7 @@
     } catch {}
 
     if (!isExtensionAlive()) {
-      markCopied('⌨️ Konsole AutoType command copied! Paste into Konsole & click target within 5s.');
+      markCopied(`⌨️ ${termApp} AutoType command copied! Paste into ${termApp} & click target within 5s.`);
       return;
     }
 
@@ -4364,7 +4377,8 @@
           type: 'SAVE_AUTOTYPE_SNIPPET',
           text: normalized,
           isCode: Boolean(isCode),
-          delayMs: 12
+          delayMs: 12,
+          platform: IS_MAC ? 'mac' : 'linux'
         },
         (resp) => {
           if (chrome.runtime.lastError || !resp || !resp.ok) {
@@ -4372,7 +4386,7 @@
               refreshAuthState();
               return;
             }
-            markCopied('⌨️ Konsole AutoType command copied! Paste into Konsole & click target within 5s.');
+            markCopied(`⌨️ ${termApp} AutoType command copied! Paste into ${termApp} & click target within 5s.`);
             return;
           }
           const finalCmd = resp.konsoleCommand || fallbackCmd;
@@ -4383,12 +4397,14 @@
           }
           const savedTarget = resp.fileSaved || `~/Downloads/${sanitizeSubfolderName(resp.subfolder)}/autotype/`;
           markCopied(
-            `✓ Konsole xdotool cmd copied & saved to ${savedTarget} — paste in Konsole, click blocked site within 5s!`
+            IS_MAC
+              ? `✓ macOS osascript AutoType cmd copied & saved to ${savedTarget} — paste in Terminal, click blocked site within 5s!`
+              : `✓ Konsole xdotool cmd copied & saved to ${savedTarget} — paste in Konsole, click blocked site within 5s!`
           );
         }
       );
     } catch {
-      markCopied('⌨️ Konsole AutoType command copied! Paste into Konsole & click target within 5s.');
+      markCopied(`⌨️ ${termApp} AutoType command copied! Paste into ${termApp} & click target within 5s.`);
     }
   }
 
@@ -4452,15 +4468,17 @@
     const btnAutotype = document.createElement('button');
     btnAutotype.type = 'button';
     btnAutotype.className = 'msg-autotype-btn';
-    btnAutotype.textContent = '⌨️ Konsole AutoType';
-    btnAutotype.title = 'Copy Kali Konsole xdotool AutoType command & save to AutoType folder';
+    btnAutotype.textContent = IS_MAC ? '⌨️ Terminal AutoType' : '⌨️ Konsole AutoType';
+    btnAutotype.title = IS_MAC
+      ? 'Copy macOS Terminal osascript AutoType command & save to AutoType folder'
+      : 'Copy Kali Konsole xdotool AutoType command & save to AutoType folder';
     btnAutotype.addEventListener('click', () => {
       const payload = extractBubbleAnswerText(bubble, verifyMeta?.currentText || textToCopy);
       triggerKonsoleAutoType({
         text: payload,
         isCode: false,
         buttonEl: btnAutotype,
-        defaultLabel: '⌨️ Konsole AutoType'
+        defaultLabel: btnAutotype.textContent
       });
     });
 
@@ -5559,7 +5577,7 @@
     chatTextarea.focus();
   });
 
-  // Reliable Alt+A Toggle (handles both Chrome commands and direct in-tab keydown)
+  // Reliable Toggle Shortcut (Command+A on macOS, Alt+A on Linux/Windows)
   let lastToggleTime = 0;
   let lastToggleSource = '';
 
@@ -5573,10 +5591,14 @@
     toggleDrawer();
   }
 
-  function isAltAShortcut(e) {
+  function isToggleShortcut(e) {
     if (!e || e.repeat) return false;
-    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return false;
-    return e.code === 'KeyA' || (e.key && e.key.toLowerCase() === 'a');
+    const isKeyA = e.code === 'KeyA' || (e.key && e.key.toLowerCase() === 'a');
+    if (!isKeyA) return false;
+    if (IS_MAC) {
+      return Boolean(e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey);
+    }
+    return Boolean(e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey);
   }
 
   function onWindowKeyDown(e) {
@@ -5588,7 +5610,7 @@
       return;
     }
 
-    if (!isAltAShortcut(e)) return;
+    if (!isToggleShortcut(e)) return;
 
     e.preventDefault();
     e.stopPropagation();

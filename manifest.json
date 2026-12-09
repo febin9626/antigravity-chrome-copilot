@@ -38,7 +38,7 @@
     "toggle-overlay": {
       "suggested_key": {
         "default": "Alt+A",
-        "mac": "Alt+A"
+        "mac": "Command+A"
       },
       "description": "Toggle Antigravity Copilot overlay"
     }

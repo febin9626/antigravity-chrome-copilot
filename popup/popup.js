@@ -42,6 +42,15 @@ function normalizeApiKey(raw) {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  const IS_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(
+    navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || ''
+  );
+  const TOGGLE_SHORTCUT_LABEL = IS_MAC ? 'Command+A' : 'Alt+A';
+  const toggleTabLabel = document.getElementById('popup-toggle-tab-label');
+  if (toggleTabLabel) {
+    toggleTabLabel.textContent = `Open on Current Tab (${TOGGLE_SHORTCUT_LABEL})`;
+  }
+
   const statusIndicator = document.getElementById('status-indicator');
   const statusText = document.getElementById('status-text');
 
@@ -554,7 +563,7 @@ document.addEventListener('DOMContentLoaded', () => {
         shortcutStatus.style.color = '#34d399';
       } else {
         shortcutStatus.innerHTML =
-          'In-tab Alt+A active • <a href="#" id="link-shortcuts" style="color:#818cf8;text-decoration:none;">Set Chrome global shortcut ↗</a>';
+          `In-tab ${TOGGLE_SHORTCUT_LABEL} active • <a href="#" id="link-shortcuts" style="color:#818cf8;text-decoration:none;">Set Chrome global shortcut ↗</a>`;
         document.getElementById('link-shortcuts')?.addEventListener('click', (e) => {
           e.preventDefault();
           chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });

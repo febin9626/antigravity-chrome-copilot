@@ -1370,26 +1370,35 @@ chrome.runtime.onInstalled.addListener(() => {
   // Validate Gmail session & vault state cleanly on startup/update
   getVerifiedGmailSession().catch(() => {});
 
-  // Setup context menus
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: 'antigravity-toggle',
-      title: 'Open Antigravity Copilot (Alt+A)',
-      contexts: ['page']
-    });
+  // Setup context menus (adapt shortcut label for macOS vs Linux/Windows)
+  const createMenus = (shortcutLabel) => {
+    chrome.contextMenus.removeAll(() => {
+      chrome.contextMenus.create({
+        id: 'antigravity-toggle',
+        title: `Open Antigravity Copilot (${shortcutLabel})`,
+        contexts: ['page']
+      });
 
-    chrome.contextMenus.create({
-      id: 'antigravity-summarize',
-      title: '⚡ Summarize this page',
-      contexts: ['page']
-    });
+      chrome.contextMenus.create({
+        id: 'antigravity-summarize',
+        title: '⚡ Summarize this page',
+        contexts: ['page']
+      });
 
-    chrome.contextMenus.create({
-      id: 'antigravity-explain-selection',
-      title: '✨ Explain selection with Antigravity',
-      contexts: ['selection']
+      chrome.contextMenus.create({
+        id: 'antigravity-explain-selection',
+        title: '✨ Explain selection with Antigravity',
+        contexts: ['selection']
+      });
     });
-  });
+  };
+  if (typeof chrome.runtime?.getPlatformInfo === 'function') {
+    chrome.runtime.getPlatformInfo((info) => {
+      createMenus(info?.os === 'mac' ? 'Command+A' : 'Alt+A');
+    });
+  } else {
+    createMenus('Alt+A');
+  }
 
   // Automatically re-inject content script into already-open tabs after install/reload
   chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] }, (tabs) => {
@@ -1560,10 +1569,23 @@ function extractFencedCodeBlocks(markdownText) {
   return blocks;
 }
 
-function buildKonsoleAutoTypeCommand(rawText, delayMs = 12) {
+function isMacRuntime(platformHint = '') {
+  if (platformHint) {
+    return /^mac|darwin/i.test(String(platformHint));
+  }
+  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(
+    navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || ''
+  );
+}
+
+function buildKonsoleAutoTypeCommand(rawText, delayMs = 12, platformHint = '') {
   const normalized = normalizeAutoTypeText(rawText).replace(/\n+$/, '');
   const b64 = bytesToBase64(new TextEncoder().encode(normalized));
   const safeDelay = Number.isFinite(Number(delayMs)) ? Math.max(1, Math.min(100, Math.round(Number(delayMs)))) : 12;
+  if (isMacRuntime(platformHint)) {
+    const delaySec = (safeDelay / 1000).toFixed(3);
+    return `for i in 5 4 3 2 1; do printf "\\rTyping in %ss... " "$i"; sleep 1; done; echo "Go!"; osascript -e 'on run argv' -e 'set txt to do shell script "printf %s " & quoted form of (item 1 of argv) & " | base64 -D"' -e 'tell application "System Events"' -e 'repeat with c in characters of txt' -e 'if (c as text) is linefeed then' -e 'key code 36' -e 'else' -e 'keystroke (c as text)' -e 'end if' -e 'delay ${delaySec}' -e 'end repeat' -e 'end tell' -e 'end run' '${b64}'`;
+  }
   return `for i in 5 4 3 2 1; do printf "\\rTyping in %ss... " "$i"; sleep 1; done; echo "Go!"; printf '%s' '${b64}' | base64 -d | xdotool type --clearmodifiers --delay ${safeDelay} --file -`;
 }
 
@@ -1584,8 +1606,9 @@ function buildAutotypeShellScript() {
     '  echo "AutoType source file not found: $SRC_FILE" >&2',
     '  exit 1',
     'fi',
-    'if ! command -v xdotool >/dev/null 2>&1; then',
-    '  echo "xdotool is required. Install with: sudo apt install xdotool" >&2',
+    'OS_NAME="$(uname -s)"',
+    'if [[ "$OS_NAME" != "Darwin" ]] && ! command -v xdotool >/dev/null 2>&1; then',
+    '  echo "xdotool is required on Linux. Install with: sudo apt install xdotool" >&2',
     '  exit 1',
     'fi',
     'echo "Click inside the paste-blocked website field now..."',
@@ -1594,7 +1617,11 @@ function buildAutotypeShellScript() {
     '  sleep 1',
     'done',
     'echo "Go!"',
-    'xdotool type --clearmodifiers --delay "${AUTOTYPE_DELAY:-12}" --file "$SRC_FILE"',
+    'if [[ "$OS_NAME" == "Darwin" ]]; then',
+    '  osascript -e \'on run argv\' -e \'set txt to read (POSIX file (item 1 of argv)) as «class utf8»\' -e \'tell application "System Events"\' -e \'repeat with c in characters of txt\' -e \'if (c as text) is linefeed then\' -e \'key code 36\' -e \'else\' -e \'keystroke (c as text)\' -e \'end if\' -e \'delay 0.012\' -e \'end repeat\' -e \'end tell\' -e \'end run\' "$SRC_FILE"',
+    'else',
+    '  xdotool type --clearmodifiers --delay "${AUTOTYPE_DELAY:-12}" --file "$SRC_FILE"',
+    'fi',
     'echo "Finished AutoType!"',
     ''
   ].join('\n');
@@ -1851,7 +1878,7 @@ async function exportConversationToFolders(payload = {}) {
   };
 }
 
-async function saveAutoTypeSnippetToFolders({ text = '', isCode = true, delayMs = 12 } = {}) {
+async function saveAutoTypeSnippetToFolders({ text = '', isCode = true, delayMs = 12, platform = '' } = {}) {
   const authSession = await getVerifiedGmailSession();
   if (!authSession.authenticated || !authSession.user?.id) {
     return {
@@ -1892,7 +1919,7 @@ async function saveAutoTypeSnippetToFolders({ text = '', isCode = true, delayMs 
     ok: true,
     subfolder,
     fileSaved: status.customFolderName ? `${status.customFolderName}/autotype/${targetFile}` : targetFile,
-    konsoleCommand: buildKonsoleAutoTypeCommand(normalized, delayMs),
+    konsoleCommand: buildKonsoleAutoTypeCommand(normalized, delayMs, platform),
     folderCommand: `bash ${cmdFolder}/autotype/autotype.sh ${isCode ? 'code' : 'reply'}`
   };
 }
@@ -2087,7 +2114,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     saveAutoTypeSnippetToFolders({
       text: msg.text || '',
       isCode: msg.isCode !== false,
-      delayMs: msg.delayMs || 12
+      delayMs: msg.delayMs || 12,
+      platform: msg.platform || ''
     })
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: redactSecrets(err?.message || 'Failed to prepare AutoType') }));

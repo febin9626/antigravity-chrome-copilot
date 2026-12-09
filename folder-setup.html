@@ -117,7 +117,7 @@
       <div class="icon-box">📁</div>
       <div>
         <h1>Antigravity Conversations & AutoType System Folder</h1>
-        <div class="sub">Store every conversation and Konsole AutoType launcher cleanly in your own Linux folder.</div>
+        <div class="sub">Store every conversation and Terminal AutoType launcher cleanly in your own Linux or macOS folder.</div>
       </div>
     </header>
 
@@ -132,13 +132,13 @@
           Conversations &amp; AutoType payloads save silently inside Antigravity without triggering Chrome download notifications.
         </div>
         <div class="notice">
-          Link your Linux folder below for direct, silent disk writing with exact filenames (<code>conversations/&lt;chat&gt;.md</code>, <code>conversations/&lt;chat&gt;.json</code>, <code>autotype/latest-code.txt</code>, <code>autotype/latest-response.txt</code>, and <code>autotype/autotype.sh</code>).
+          Link your system folder below for direct, silent disk writing with exact filenames (<code>conversations/&lt;chat&gt;.md</code>, <code>conversations/&lt;chat&gt;.json</code>, <code>autotype/latest-code.txt</code>, <code>autotype/latest-response.txt</code>, and <code>autotype/autotype.sh</code>).
         </div>
       </section>
 
       <section class="card">
-        <div class="card-title">2. Dedicated Linux System Folder (Silent Direct Disk Sync)</div>
-        <div id="custom-folder-status" class="notice">No custom Linux folder linked yet. Click below to pick or create a folder anywhere on your system (recommended — writes files silently with zero Chrome download popups).</div>
+        <div class="card-title">2. Dedicated Linux / macOS System Folder (Silent Direct Disk Sync)</div>
+        <div id="custom-folder-status" class="notice">No custom folder linked yet. Click below to pick or create a folder anywhere on your system (recommended — writes files silently with zero Chrome download popups).</div>
         <div class="row">
           <button type="button" id="btn-pick-custom-folder" class="btn-primary">📁 Pick or Create Custom System Folder</button>
           <button type="button" id="btn-sync-custom-folder" class="btn-primary" style="display: none; background: #0f766e;">🔄 Sync Saved Chats Now</button>
@@ -147,9 +147,9 @@
       </section>
 
       <section class="card">
-        <div class="card-title">3. Konsole / Terminal AutoType Usage (Sites Blocking Paste)</div>
+        <div class="card-title">3. Terminal / Konsole AutoType Usage (Sites Blocking Paste)</div>
         <div class="notice">
-          Click <strong>⌨️ AutoType</strong> on any code block or reply in Copilot to copy a self-contained Konsole command, OR run the saved folder script in Kali Konsole:
+          Click <strong>⌨️ AutoType</strong> on any code block or reply in Copilot to copy a ready-to-run command (Konsole <code>xdotool</code> on Linux, Terminal <code>osascript</code> on macOS), OR run the saved folder script:
         </div>
         <pre id="konsole-cmd-preview">bash ~/Downloads/Antigravity-Copilot/autotype/autotype.sh code</pre>
         <div class="row">
