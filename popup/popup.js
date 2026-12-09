@@ -378,6 +378,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   btnGmailSignin?.addEventListener('click', () => runGmailLogin({ withFallback: false }));
   btnGmailPinSignin?.addEventListener('click', () => runGmailLogin({ withFallback: true }));
+  inputGmailPin?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      runGmailLogin({ withFallback: true });
+    }
+  });
 
   btnGmailResetCred?.addEventListener('click', () => {
     chrome.runtime.sendMessage({ type: 'RESET_VAULT', includeFallbackCred: true }, (resp) => {

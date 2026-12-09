@@ -147,10 +147,16 @@ const PREV2_DEFAULT_SYSTEM_INSTRUCTION =
   '(2) Never use computer programming notation (no * for multiplication, no sqrt(), raw ^, !=, or <=). Write genuine mathematical notation using clean math expressions ($...$ / $$...$$) and standard textbook symbols so equations, fractions, and matrices render visually. ' +
   '(3) When generating code or terminal/text snippets for websites that block copy/paste, also include a ready-to-run Linux Konsole/Terminal AutoType command (e.g. `for i in 5 4 3 2 1; do sleep 1; done; printf \'%s\' \'<BASE64>\' | base64 -d | xdotool type --clearmodifiers --delay 12 --file -` or using the saved `autotype/autotype.sh`) so the user can auto-type without pasting.';
 
-const DEFAULT_SYSTEM_INSTRUCTION =
+const PREV3_DEFAULT_SYSTEM_INSTRUCTION =
   PREV2_DEFAULT_SYSTEM_INSTRUCTION +
   ' ' +
   '(4) Before finalizing any answer, silently re-verify every equation step, sign, unit, code syntax, import, variable name, edge case, and Konsole command against the prompt, screenshots, `[MISTAKE GUARD RULES]`, and `[FAILED ATTEMPTS IN THIS CONVERSATION]`. If the user reports an error or wrong answer, NEVER repeat the failing approach — diagnose the root cause cleanly and emit `[[GUARD: mistake to avoid -> verified working fix]]` so the same error is never repeated again.';
+
+const DEFAULT_SYSTEM_INSTRUCTION =
+  PREV_DEFAULT_SYSTEM_INSTRUCTION +
+  ' ' +
+  '(3) STRICTLY NEVER include, print, or display any Linux Konsole/Terminal AutoType command (`xdotool`, `base64 -d`, countdown sleep loops, or `autotype.sh`) inside your response UNLESS the user explicitly asks for an AutoType / Konsole command or help typing on a paste-blocked website. ' +
+  '(4) Before finalizing any answer, silently re-verify every equation step, sign, unit, code syntax, import, variable name, edge case, and requirement against the prompt, screenshots, `[MISTAKE GUARD RULES]`, and `[FAILED ATTEMPTS IN THIS CONVERSATION]`. If the user reports an error or wrong answer, NEVER repeat the failing approach — diagnose the root cause cleanly and emit `[[GUARD: mistake to avoid -> verified working fix]]` so the same error is never repeated again.';
 
 function sanitizeModel(model) {
   if (!model || OUTDATED_MODELS.includes(model)) {
@@ -168,7 +174,8 @@ function sanitizeInstruction(instr) {
     !trimmed ||
     trimmed === LEGACY_SYSTEM_INSTRUCTION ||
     trimmed === PREV_DEFAULT_SYSTEM_INSTRUCTION ||
-    trimmed === PREV2_DEFAULT_SYSTEM_INSTRUCTION
+    trimmed === PREV2_DEFAULT_SYSTEM_INSTRUCTION ||
+    trimmed === PREV3_DEFAULT_SYSTEM_INSTRUCTION
   ) {
     return DEFAULT_SYSTEM_INSTRUCTION;
   }
@@ -2731,7 +2738,7 @@ function buildVerifierRequest({ draftText, userPrompt, lastUserParts, mistakeGua
     'Your job is to rigorously re-verify Antigravity\'s DRAFT ANSWER BEFORE the user trusts it, fix ANY bug or mistake cleanly, and produce a permanent anti-repeat rule if an error is found.',
     'Audit checklist:',
     '1. MATH/SCIENCE: Independently recompute every equation, sign, fraction, matrix operation, integral/derivative, and final numerical answer.',
-    '2. CODE & COMMANDS: Trace syntax, variable names, imports, edge cases, off-by-one bugs, shell/xdotool quoting, and API correctness.',
+    '2. CODE & COMMANDS: Trace syntax, variable names, imports, edge cases, off-by-one bugs, shell quoting, and API correctness. NEVER inject any xdotool, Konsole countdown, or AutoType command unless USER REQUEST explicitly asked for AutoType or paste-blocked typing.',
     '3. VISION & CONTEXT: Verify every figure, error message, or requirement against the user request and any attached image/screenshot.',
     '4. NON-REPEAT COMPLIANCE: Ensure the draft did NOT repeat any entry in FAILED ATTEMPTS or violate any MISTAKE GUARD RULE.',
     '5. Respond ONLY with a valid JSON object (no surrounding chatter) matching this exact schema:',

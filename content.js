@@ -63,10 +63,16 @@
     ' ' +
     '(3) When providing code, terminal commands, or answers for websites that block copy/paste, keep code in clean fenced blocks and include concise Linux Konsole/Terminal AutoType commands using `xdotool type --clearmodifiers --delay 12 --file -` when helpful so the user can type directly into paste-restricted sites.';
 
-  const DEFAULT_SYSTEM_INSTRUCTION =
+  const PREV3_DEFAULT_SYSTEM_INSTRUCTION =
     PREV2_DEFAULT_SYSTEM_INSTRUCTION +
     ' ' +
     '(4) Before finalizing any answer, silently re-verify every equation step, sign, unit, code syntax, import, variable name, edge case, and Konsole command against the prompt, screenshots, `[MISTAKE GUARD RULES]`, and `[FAILED ATTEMPTS IN THIS CONVERSATION]`. If the user reports an error or wrong answer, NEVER repeat the previous failing approach — diagnose the root cause cleanly and emit `[[GUARD: mistake to avoid -> verified working fix]]` so that error is never repeated again.';
+
+  const DEFAULT_SYSTEM_INSTRUCTION =
+    PREV_DEFAULT_SYSTEM_INSTRUCTION +
+    ' ' +
+    '(3) STRICTLY NEVER include, print, or display any Linux Konsole/Terminal AutoType command (`xdotool`, `base64 -d`, countdown sleep loops, or `autotype.sh`) inside your response UNLESS the user explicitly asks for an AutoType / Konsole command or help typing on a paste-blocked website. ' +
+    '(4) Before finalizing any answer, silently re-verify every equation step, sign, unit, code syntax, import, variable name, edge case, and requirement against the prompt, screenshots, `[MISTAKE GUARD RULES]`, and `[FAILED ATTEMPTS IN THIS CONVERSATION]`. If the user reports an error or wrong answer, NEVER repeat the previous failing approach — diagnose the root cause cleanly and emit `[[GUARD: mistake to avoid -> verified working fix]]` so that error is never repeated again.';
 
   function sanitizeModel(m) {
     if (!m || OUTDATED_MODELS.includes(m)) {
@@ -83,11 +89,18 @@
       !instr ||
       instr.trim() === LEGACY_SYSTEM_INSTRUCTION ||
       instr.trim() === PREV_DEFAULT_SYSTEM_INSTRUCTION ||
-      instr.trim() === PREV2_DEFAULT_SYSTEM_INSTRUCTION
+      instr.trim() === PREV2_DEFAULT_SYSTEM_INSTRUCTION ||
+      instr.trim() === PREV3_DEFAULT_SYSTEM_INSTRUCTION
     ) {
       return DEFAULT_SYSTEM_INSTRUCTION;
     }
     return instr;
+  }
+
+  function isUserRequestingAutoType(text) {
+    const s = String(text || '').trim();
+    if (!s) return false;
+    return /\b(auto[\s-]?type|xdotool|konsole(?:\s+command)?|paste[\s-]?(?:block|restrict|disable|lock)|block(?:s|ed|ing)?\s+(?:copy[\s/]+)?paste|can'?t\s+paste|cannot\s+paste|without\s+pasting)\b/i.test(s);
   }
 
   function sanitizeSubfolderName(name) {
@@ -1968,13 +1981,13 @@
       <div id="attachment-preview" style="display: none;"></div>
       <div id="image-preview-strip" class="image-preview-strip"></div>
       <div class="input-container" id="input-container">
-        <textarea class="chat-textarea" id="chat-textarea" placeholder="Ask Antigravity or paste an image (Ctrl+V)..." rows="1"></textarea>
+        <textarea class="chat-textarea" id="chat-textarea" placeholder="Ask Antigravity (Enter to send, Shift+Enter newline, Ctrl+V image)..." rows="1"></textarea>
         <input type="file" id="input-image-file" accept="image/*" multiple style="display: none;">
         <div class="input-tools">
           <button type="button" class="tool-btn" id="btn-attach-image" title="Attach or paste image (Ctrl+V)">
             ${icons.image}
           </button>
-          <button class="send-btn" id="btn-send-message" title="Send message">
+          <button class="send-btn" id="btn-send-message" title="Send message (Enter)">
             ${icons.send}
           </button>
         </div>
@@ -2792,6 +2805,13 @@
 
   btnGmailSigninDrawer?.addEventListener('click', () => runGmailDrawerLogin({ withFallback: false }));
   btnGmailPinSigninDrawer?.addEventListener('click', () => runGmailDrawerLogin({ withFallback: true }));
+  inputGmailPinDrawer?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      runGmailDrawerLogin({ withFallback: true });
+    }
+  });
 
   btnGmailResetCredDrawer?.addEventListener('click', () => {
     chrome.runtime.sendMessage({ type: 'RESET_VAULT', includeFallbackCred: true }, (resp) => {
@@ -4122,9 +4142,20 @@
     return bubble;
   }
 
-  function buildEffectiveSystemInstruction() {
+  function buildEffectiveSystemInstruction(userTurn = null) {
     const base = (config.systemInstruction || DEFAULT_SYSTEM_INSTRUCTION).trim();
     const sections = [base];
+
+    const promptTextForCheck = extractUserPromptText(userTurn);
+    if (isUserRequestingAutoType(promptTextForCheck)) {
+      sections.push(
+        '[AUTOTYPE REQUESTED BY USER]\nThe user explicitly asked for an AutoType command. Provide a clean, single-line Linux Konsole command using `for i in 5 4 3 2 1; do printf "\\rTyping in %ss... " "$i"; sleep 1; done; echo "Go!"; printf \'%s\' \'<BASE64>\' | base64 -d | xdotool type --clearmodifiers --delay 12 --file -` cleanly.'
+      );
+    } else {
+      sections.push(
+        '[AUTOTYPE OUTPUT POLICY]\nThe user did NOT ask for an AutoType command. Strictly do NOT include, print, or display any `xdotool`, `base64 -d`, sleep countdown loop, or `autotype.sh` command inside your response.'
+      );
+    }
 
     if (sessionFailedAttempts.length > 0) {
       const attemptLines = sessionFailedAttempts
@@ -5041,7 +5072,7 @@
       currentPort.postMessage({
         type: 'GENERATE',
         model: modelOverride || config.model,
-        systemInstruction: buildEffectiveSystemInstruction(),
+        systemInstruction: buildEffectiveSystemInstruction(userTurn),
         autoFallback: config.autoFallback !== false,
         bypassCooldown: Boolean(modelOverride),
         contents: buildCompactHistoryForApi(conversationHistory)
@@ -5310,18 +5341,92 @@
 
   btnSendMessage.addEventListener('click', () => handleSendMessage());
 
-  // Textarea auto-resize & keyboard submission
+  // Textarea auto-resize & rock-solid Enter-to-send submission (Shift+Enter inserts newline)
+  const handledEnterEvents = typeof WeakSet === 'function' ? new WeakSet() : null;
+  let lastEnterSubmitAt = 0;
+  let lastTextareaShiftDown = false;
+
+  function isEnterSubmitShortcut(e) {
+    if (!e || e.repeat) return false;
+    if (e.isComposing || e.keyCode === 229) return false;
+    const isEnterKey =
+      e.key === 'Enter' ||
+      e.code === 'Enter' ||
+      e.code === 'NumpadEnter' ||
+      e.keyCode === 13 ||
+      e.which === 13;
+    if (!isEnterKey) return false;
+    if (e.shiftKey || e.altKey) return false;
+    return true;
+  }
+
+  function isEventTargetingEl(e, targetEl) {
+    if (!e || !targetEl) return false;
+    if (e.target === targetEl) return true;
+    if (typeof e.composedPath === 'function') {
+      const path = e.composedPath();
+      if (Array.isArray(path) && path.includes(targetEl)) return true;
+    }
+    return false;
+  }
+
+  function handleChatTextareaEnter(e) {
+    lastTextareaShiftDown = Boolean(e?.shiftKey);
+    if (!isEnterSubmitShortcut(e)) return false;
+    if (handledEnterEvents?.has(e)) return true;
+    handledEnterEvents?.add(e);
+
+    e.preventDefault?.();
+    e.stopPropagation?.();
+    if (typeof e.stopImmediatePropagation === 'function') {
+      e.stopImmediatePropagation();
+    }
+
+    const now = Date.now();
+    if (now - lastEnterSubmitAt < 40) return true;
+    lastEnterSubmitAt = now;
+
+    if (!isStreaming) {
+      handleSendMessage();
+    }
+    return true;
+  }
+
   chatTextarea.addEventListener('input', () => {
     chatTextarea.style.height = 'auto';
     chatTextarea.style.height = Math.min(chatTextarea.scrollHeight, 120) + 'px';
   });
 
-  chatTextarea.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSendMessage();
-    }
-  });
+  chatTextarea.addEventListener('keydown', handleChatTextareaEnter, true);
+
+  chatTextarea.addEventListener(
+    'keypress',
+    (e) => {
+      if (isEnterSubmitShortcut(e) && Date.now() - lastEnterSubmitAt >= 40) {
+        handleChatTextareaEnter(e);
+      }
+    },
+    true
+  );
+
+  chatTextarea.addEventListener(
+    'beforeinput',
+    (e) => {
+      if (
+        (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') &&
+        !lastTextareaShiftDown &&
+        Date.now() - lastEnterSubmitAt >= 80
+      ) {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        lastEnterSubmitAt = Date.now();
+        if (!isStreaming) {
+          handleSendMessage();
+        }
+      }
+    },
+    true
+  );
 
   // Stop keyboard events inside copilot from triggering host page shortcuts
   drawer.addEventListener('keydown', (e) => {
@@ -5475,6 +5580,14 @@
   }
 
   function onWindowKeyDown(e) {
+    if (
+      isOpen &&
+      (isEventTargetingEl(e, chatTextarea) || shadow?.activeElement === chatTextarea) &&
+      handleChatTextareaEnter(e)
+    ) {
+      return;
+    }
+
     if (!isAltAShortcut(e)) return;
 
     e.preventDefault();
